@@ -13,8 +13,8 @@ use std::{
 use crate::{
     engine::{
         session::{self, ActiveBackend, Backend},
-        BackgroundFill, ColorizerModel, FaceEditParams, FaceOrder, FaceSwapper, LivePortraitModel,
-        MaskMode, MattingModel, NoFace, SwapOptions,
+        BackgroundFill, ColorizerModel, FaceEditParams, FaceEnhancerModel, FaceOrder, FaceSwapper,
+        FrameEnhancerModel, LivePortraitModel, MaskMode, MattingModel, NoFace, SwapOptions,
     },
     pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
 };
