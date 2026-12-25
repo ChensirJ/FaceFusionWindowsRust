@@ -4,7 +4,7 @@
 //! face-swap core, while a staged model directory can enable background
 //! removal without Python.  Input/output conventions match the existing
 //! Windows Python adapters (RGB [0,1], square resize, one-channel alpha).
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use image::{imageops, GrayImage, Rgb, RgbImage};
 use ort::{session::Session, value::Tensor};
 use serde::{Deserialize, Serialize};

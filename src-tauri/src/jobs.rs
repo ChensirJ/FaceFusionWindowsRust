@@ -416,6 +416,8 @@ mod tests {
             keep_audio: true,
             matting_model: MattingModel::None,
             background_fill: BackgroundFill::Blur,
+            colorizer_model: ColorizerModel::None,
+            colorizer_blend: 1.0,
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,
