@@ -27,6 +27,10 @@
   "editSmile": 0,
   "editMouthOpen": 0,
   "editHeadYaw": 0,
+  "faceEnhancerModel": "none",
+  "enhancerBlend": 0.8,
+  "frameEnhancerModel": "none",
+  "frameEnhancerBlend": 0.85,
   "blend": 1.0,
   "feather": 0.35,
   "hardwareEncode": false

@@ -445,6 +445,14 @@ async function importPreset(event) {
               <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editHeadYaw" />
             </div>
           </div>
+          <div class="setting-group">
+            <label for="face-enhancer-model">{{ l.faceEnhancerModel }}</label>
+            <div class="select-wrap"><select id="face-enhancer-model" v-model="settings.faceEnhancerModel"><option value="none">{{ l.off }}</option><option value="gfpgan">{{ l.gfpgan }}</option></select><ChevronDown :size="15" aria-hidden="true" /></div>
+            <div v-if="settings.faceEnhancerModel !== 'none'" class="range-control"><label>{{ l.enhancerBlend }} <output>{{ Math.round(settings.enhancerBlend * 100) }}%</output></label><input type="range" min="0" max="1" step="0.01" v-model.number="settings.enhancerBlend" /></div>
+            <label for="frame-enhancer-model">{{ l.frameEnhancerModel }}</label>
+            <div class="select-wrap"><select id="frame-enhancer-model" v-model="settings.frameEnhancerModel"><option value="none">{{ l.off }}</option><option value="realesrgan">{{ l.realesrgan }}</option></select><ChevronDown :size="15" aria-hidden="true" /></div>
+            <div v-if="settings.frameEnhancerModel !== 'none'" class="range-control"><label>{{ l.enhancerBlend }} <output>{{ Math.round(settings.frameEnhancerBlend * 100) }}%</output></label><input type="range" min="0" max="1" step="0.01" v-model.number="settings.frameEnhancerBlend" /></div>
+          </div>
           <div class="setting-group preset-actions">
             <button type="button" class="secondary" @click="exportPreset"><ArrowDownToLine :size="15" aria-hidden="true" /> {{ l.exportPreset }}</button>
             <button type="button" class="secondary" @click="presetFile?.click()"><ArrowUpFromLine :size="15" aria-hidden="true" /> {{ l.importPreset }}</button>

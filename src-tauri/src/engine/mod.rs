@@ -2,6 +2,7 @@
 //! only from a locally supplied model directory; no downloads, Python, or shell.
 mod colorizer;
 mod detector;
+mod enhancer;
 mod geometry;
 mod liveportrait;
 mod mask;
@@ -16,6 +17,7 @@ use std::path::Path;
 
 pub use colorizer::{ColorizerModel, ColorizerProcessor};
 pub use detector::{FaceOrder, NoFace};
+pub use enhancer::{blend_same_size, EnhancerProcessor, FaceEnhancerModel, FrameEnhancerModel};
 pub use liveportrait::{FaceEditParams, LivePortraitModel, LivePortraitProcessor};
 pub use mask::MaskMode;
 pub use matting::{composite_background, BackgroundFill, MattingModel, MattingProcessor};
@@ -52,6 +54,10 @@ pub struct SwapOptions {
     pub liveportrait_model: LivePortraitModel,
     pub face_editor_enabled: bool,
     pub face_editor: FaceEditParams,
+    pub face_enhancer_model: FaceEnhancerModel,
+    pub enhancer_blend: f32,
+    pub frame_enhancer_model: FrameEnhancerModel,
+    pub frame_enhancer_blend: f32,
 }
 
 impl Default for SwapOptions {
@@ -73,6 +79,10 @@ impl Default for SwapOptions {
             liveportrait_model: LivePortraitModel::None,
             face_editor_enabled: false,
             face_editor: FaceEditParams::default(),
+            face_enhancer_model: FaceEnhancerModel::None,
+            enhancer_blend: 0.8,
+            frame_enhancer_model: FrameEnhancerModel::None,
+            frame_enhancer_blend: 0.85,
         }
     }
 }
@@ -108,6 +118,8 @@ pub struct FaceSwapper {
     matting: Option<MattingProcessor>,
     colorizer: Option<ColorizerProcessor>,
     liveportrait: Option<LivePortraitProcessor>,
+    face_enhancer: Option<EnhancerProcessor>,
+    frame_enhancer: Option<EnhancerProcessor>,
 }
 
 impl FaceSwapper {
@@ -172,6 +184,10 @@ impl FaceSwapper {
         } else {
             None
         };
+        let face_enhancer =
+            EnhancerProcessor::load_face(models, opts.face_enhancer_model, backend)?;
+        let frame_enhancer =
+            EnhancerProcessor::load_frame(models, opts.frame_enhancer_model, backend)?;
         Ok(Self {
             detector,
             generator,
@@ -186,6 +202,8 @@ impl FaceSwapper {
             matting,
             colorizer,
             liveportrait,
+            face_enhancer,
+            frame_enhancer,
         })
     }
 
@@ -252,6 +270,25 @@ impl FaceSwapper {
                 let edited = editor.apply(target, *points, self.opts.face_editor)?;
                 *target = edited;
             }
+        }
+        if let Some(face_enhancer) = self.face_enhancer.as_mut() {
+            for points in &faces {
+                let (crop, forward) = geometry::align(target, *points, geometry::SWAP, 512)?;
+                let enhanced = face_enhancer.apply(&crop)?;
+                let patch: Vec<[f32; 3]> = enhanced
+                    .pixels()
+                    .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+                    .collect();
+                let alpha: Vec<f32> = mask::alpha(512, self.opts.feather, MaskMode::Oval)
+                    .into_iter()
+                    .map(|v| v * self.opts.enhancer_blend)
+                    .collect();
+                mask::composite(target, &patch, &alpha, forward, 512);
+            }
+        }
+        if let Some(frame_enhancer) = self.frame_enhancer.as_mut() {
+            let enhanced = frame_enhancer.apply(target)?;
+            *target = blend_same_size(target, &enhanced, self.opts.frame_enhancer_blend);
         }
         if let Some(colorizer) = self.colorizer.as_mut() {
             colorizer.apply(target, self.opts.colorizer_blend)?;

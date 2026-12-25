@@ -56,6 +56,12 @@ fn default_background_fill() -> BackgroundFill {
 fn default_colorizer_blend() -> f32 {
     1.0
 }
+fn default_enhancer_blend() -> f32 {
+    0.8
+}
+fn default_frame_enhancer_blend() -> f32 {
+    0.85
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +111,14 @@ pub struct Request {
     pub face_editor_enabled: bool,
     #[serde(default)]
     pub face_editor: FaceEditParams,
+    #[serde(default)]
+    pub face_enhancer_model: FaceEnhancerModel,
+    #[serde(default = "default_enhancer_blend")]
+    pub enhancer_blend: f32,
+    #[serde(default)]
+    pub frame_enhancer_model: FrameEnhancerModel,
+    #[serde(default = "default_frame_enhancer_blend")]
+    pub frame_enhancer_blend: f32,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
@@ -311,6 +325,10 @@ pub fn run(
         background_fill: request.background_fill,
         colorizer_model: request.colorizer_model,
         colorizer_blend: request.colorizer_blend,
+        face_enhancer_model: request.face_enhancer_model,
+        enhancer_blend: request.enhancer_blend,
+        frame_enhancer_model: request.frame_enhancer_model,
+        frame_enhancer_blend: request.frame_enhancer_blend,
         liveportrait_model: request.liveportrait_model,
         face_editor_enabled: request.face_editor_enabled,
         face_editor: request.face_editor,
@@ -430,6 +448,10 @@ mod tests {
             liveportrait_model: LivePortraitModel::None,
             face_editor_enabled: false,
             face_editor: FaceEditParams::default(),
+            face_enhancer_model: FaceEnhancerModel::None,
+            enhancer_blend: 0.8,
+            frame_enhancer_model: FrameEnhancerModel::None,
+            frame_enhancer_blend: 0.85,
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,
