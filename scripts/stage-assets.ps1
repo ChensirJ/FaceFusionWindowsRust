@@ -30,6 +30,18 @@ foreach ($line in Get-Content (Join-Path $PSScriptRoot 'models.sha256')) {
     }
     $assets["models/$name"] = $file
 }
+# Optional FaceFusionMac parity models. They are staged when supplied, but are
+# not required for the core face-swap build.
+foreach ($name in @('gfpgan_1.4.onnx','RealESRGANx2.onnx','MODNet.onnx','RMBG14.onnx','DeOldify.onnx','Wav2Lip.onnx')) {
+    $file = Join-Path $ModelDir $name
+    if (Test-Path -LiteralPath $file -PathType Leaf) { $assets["models/$name"] = $file }
+}
+$lp = Join-Path $ModelDir 'LivePortrait'
+if (Test-Path -LiteralPath $lp -PathType Container) {
+    foreach ($file in Get-ChildItem -LiteralPath $lp -Filter '*.onnx' -File) {
+        $assets["models/LivePortrait/$($file.Name)"] = $file.FullName
+    }
+}
 $dlls = @('onnxruntime.dll')
 if (!$CpuOnly) { $dlls += 'DirectML.dll' }
 foreach ($optional in @('onnxruntime_providers_shared.dll','dxcompiler.dll','dxil.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {

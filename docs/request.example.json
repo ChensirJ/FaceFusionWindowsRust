@@ -18,6 +18,8 @@
   "videoQuality": 80,
   "videoResolution": "original",
   "keepAudio": true,
+  "mattingModel": "none",
+  "backgroundFill": "blur",
   "blend": 1.0,
   "feather": 0.35,
   "hardwareEncode": false

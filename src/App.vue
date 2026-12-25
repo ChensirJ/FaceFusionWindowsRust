@@ -394,6 +394,26 @@ async function importPreset(event) {
             <label class="check-wrap"><input type="checkbox" v-model="settings.hardwareEncode" /> {{ l.encode }}</label>
             <p class="muted">{{ l.encodeHelp }}</p>
           </div>
+          <div class="setting-group">
+            <label for="matting-model">{{ l.mattingModel }}</label>
+            <div class="select-wrap">
+              <select id="matting-model" v-model="settings.mattingModel">
+                <option value="none">{{ l.off }}</option>
+                <option value="modnet">{{ l.modnet }}</option>
+                <option value="rmbg">{{ l.rmbg }}</option>
+              </select>
+              <ChevronDown :size="15" aria-hidden="true" />
+            </div>
+            <div v-if="settings.mattingModel !== 'none'" class="select-wrap">
+              <select id="background-fill" v-model="settings.backgroundFill">
+                <option value="blur">{{ l.blur }}</option>
+                <option value="black">{{ l.black }}</option>
+                <option value="white">{{ l.white }}</option>
+                <option value="green">{{ l.green }}</option>
+              </select>
+              <ChevronDown :size="15" aria-hidden="true" />
+            </div>
+          </div>
           <div class="setting-group preset-actions">
             <button type="button" class="secondary" @click="exportPreset"><ArrowDownToLine :size="15" aria-hidden="true" /> {{ l.exportPreset }}</button>
             <button type="button" class="secondary" @click="presetFile?.click()"><ArrowUpFromLine :size="15" aria-hidden="true" /> {{ l.importPreset }}</button>

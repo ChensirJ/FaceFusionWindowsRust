@@ -3,6 +3,7 @@
 mod detector;
 mod geometry;
 mod mask;
+mod matting;
 pub mod session;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -13,6 +14,7 @@ use std::path::Path;
 
 pub use detector::{FaceOrder, NoFace};
 pub use mask::MaskMode;
+pub use matting::{composite_background, BackgroundFill, MattingModel, MattingProcessor};
 use session::{ActiveBackend, Backend};
 
 pub const REQUIRED_MODELS: [&str; 4] = [
@@ -39,6 +41,8 @@ pub struct SwapOptions {
     /// crop (Reinhard-style transfer) before feathered compositing.
     pub color_transfer: bool,
     pub color_transfer_strength: f32,
+    pub matting_model: MattingModel,
+    pub background_fill: BackgroundFill,
 }
 
 impl Default for SwapOptions {
@@ -53,6 +57,8 @@ impl Default for SwapOptions {
             all_faces: false,
             color_transfer: false,
             color_transfer_strength: 0.65,
+            matting_model: MattingModel::None,
+            background_fill: BackgroundFill::Blur,
         }
     }
 }
@@ -81,6 +87,7 @@ pub struct FaceSwapper {
     alpha: Vec<f32>,
     opts: SwapOptions,
     backends: [ActiveBackend; 2],
+    matting: Option<MattingProcessor>,
 }
 
 impl FaceSwapper {
@@ -138,6 +145,7 @@ impl FaceSwapper {
         };
         normalize(&mut identity)?;
         let (generator, generator_backend) = session::create(&generator_path, backend)?;
+        let matting = MattingProcessor::load(models, opts.matting_model, backend)?;
         Ok(Self {
             detector,
             generator,
@@ -149,6 +157,7 @@ impl FaceSwapper {
                 .collect(),
             opts,
             backends: [encoder_backend, generator_backend],
+            matting,
         })
     }
 
@@ -209,6 +218,10 @@ impl FaceSwapper {
                 color_transfer(&crop, &mut patch, self.opts.color_transfer_strength);
             }
             mask::composite(target, &patch, &self.alpha, forward, 256);
+        }
+        if let Some(matting) = self.matting.as_mut() {
+            let alpha = matting.matte(target)?;
+            composite_background(target, &alpha, self.opts.background_fill)?;
         }
         Ok(())
     }

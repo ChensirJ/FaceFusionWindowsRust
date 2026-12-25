@@ -17,11 +17,13 @@ test('JSON preset round-trip and unknown fields are excluded', () => {
     videoQuality: 92,
     videoResolution: 'p720',
     keepAudio: false,
+    mattingModel: 'modnet',
+    backgroundFill: 'green',
     path: '/local/file',
   };
   assert.deepEqual(parsePreset(encodePreset(x)), {
     ...defaults, backend: 'cpu', blend: 0.6, faceIndex: 2, faceMode: 'many',
-    faceOrder: 'left-to-right', maskMode: 'box', colorTransfer: true, colorTransferStrength: 0.8, videoCodec: 'hevc', videoQuality: 92, videoResolution: 'p720', keepAudio: false,
+    faceOrder: 'left-to-right', maskMode: 'box', colorTransfer: true, colorTransferStrength: 0.8, videoCodec: 'hevc', videoQuality: 92, videoResolution: 'p720', keepAudio: false, mattingModel: 'modnet', backgroundFill: 'green',
   });
   assert.throws(() => parsePreset('{"schema":"old"}'));
 });
@@ -70,9 +72,11 @@ test('color transfer settings are sanitized and preserved in requests', () => {
   assert.equal(request.colorTransferStrength, 1);
 });
 test('video output settings are constrained', () => {
-  const value = sanitizeSettings({ videoResolution: 'p720', keepAudio: false });
+  const value = sanitizeSettings({ videoResolution: 'p720', keepAudio: false, mattingModel: 'modnet', backgroundFill: 'green' });
   assert.equal(value.videoResolution, 'p720');
   assert.equal(value.keepAudio, false);
+  assert.equal(value.mattingModel, 'modnet');
+  assert.equal(value.backgroundFill, 'green');
   assert.equal(sanitizeSettings({ videoResolution: '4k' }).videoResolution, 'original');
 });
 test('video codec and quality settings are bounded', () => {

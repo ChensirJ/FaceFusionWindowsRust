@@ -162,12 +162,10 @@ pub fn composite_background(
             RgbImage::from_pixel(image.width(), image.height(), Rgb([0, 177, 64]))
         }
     };
+    let width = image.width();
     for (index, pixel) in image.pixels_mut().enumerate() {
         let a = alpha[index].clamp(0.0, 1.0);
-        let bg = background.get_pixel(
-            (index as u32) % image.width(),
-            (index as u32) / image.width(),
-        );
+        let bg = background.get_pixel((index as u32) % width, (index as u32) / width);
         for channel in 0..3 {
             pixel[channel] = (pixel[channel] as f32 * a + bg[channel] as f32 * (1.0 - a))
                 .round()

@@ -13,7 +13,7 @@ use std::{
 use crate::{
     engine::{
         session::{self, ActiveBackend, Backend},
-        FaceOrder, FaceSwapper, MaskMode, NoFace, SwapOptions,
+        BackgroundFill, FaceOrder, FaceSwapper, MaskMode, MattingModel, NoFace, SwapOptions,
     },
     pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
 };
@@ -47,6 +47,10 @@ fn default_video_quality() -> u8 {
 
 fn default_keep_audio() -> bool {
     true
+}
+
+fn default_background_fill() -> BackgroundFill {
+    BackgroundFill::Blur
 }
 
 #[derive(Deserialize)]
@@ -83,6 +87,10 @@ pub struct Request {
     pub video_resolution: VideoResolution,
     #[serde(default = "default_keep_audio")]
     pub keep_audio: bool,
+    #[serde(default)]
+    pub matting_model: MattingModel,
+    #[serde(default = "default_background_fill")]
+    pub background_fill: BackgroundFill,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
@@ -285,6 +293,8 @@ pub fn run(
         mask_mode: request.mask_mode,
         color_transfer: request.color_transfer,
         color_transfer_strength: request.color_transfer_strength,
+        matting_model: request.matting_model,
+        background_fill: request.background_fill,
         ..SwapOptions::default()
     };
     let mut processor = FaceSwapper::prepare(&refs, &resources.models, backend, options)?;
@@ -394,6 +404,8 @@ mod tests {
             video_quality: 80,
             video_resolution: VideoResolution::Original,
             keep_audio: true,
+            matting_model: MattingModel::None,
+            background_fill: BackgroundFill::Blur,
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,
