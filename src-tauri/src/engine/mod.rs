@@ -1,5 +1,6 @@
 //! The still and streaming workers share one face-swap engine. Models are opened
 //! only from a locally supplied model directory; no downloads, Python, or shell.
+mod colorizer;
 mod detector;
 mod geometry;
 mod mask;
@@ -12,6 +13,7 @@ use ort::{session::Session, value::Tensor};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub use colorizer::{ColorizerModel, ColorizerProcessor};
 pub use detector::{FaceOrder, NoFace};
 pub use mask::MaskMode;
 pub use matting::{composite_background, BackgroundFill, MattingModel, MattingProcessor};
@@ -43,6 +45,8 @@ pub struct SwapOptions {
     pub color_transfer_strength: f32,
     pub matting_model: MattingModel,
     pub background_fill: BackgroundFill,
+    pub colorizer_model: ColorizerModel,
+    pub colorizer_blend: f32,
 }
 
 impl Default for SwapOptions {
@@ -59,6 +63,8 @@ impl Default for SwapOptions {
             color_transfer_strength: 0.65,
             matting_model: MattingModel::None,
             background_fill: BackgroundFill::Blur,
+            colorizer_model: ColorizerModel::None,
+            colorizer_blend: 1.0,
         }
     }
 }
@@ -75,6 +81,10 @@ impl SwapOptions {
             (0.0..=1.0).contains(&self.color_transfer_strength),
             "色彩转移强度应为 0～1"
         );
+        ensure!(
+            (0.0..=1.0).contains(&self.colorizer_blend),
+            "上色强度应为 0～1"
+        );
         Ok(())
     }
 }
@@ -88,6 +98,7 @@ pub struct FaceSwapper {
     opts: SwapOptions,
     backends: [ActiveBackend; 2],
     matting: Option<MattingProcessor>,
+    colorizer: Option<ColorizerProcessor>,
 }
 
 impl FaceSwapper {
@@ -146,6 +157,7 @@ impl FaceSwapper {
         normalize(&mut identity)?;
         let (generator, generator_backend) = session::create(&generator_path, backend)?;
         let matting = MattingProcessor::load(models, opts.matting_model, backend)?;
+        let colorizer = ColorizerProcessor::load(models, opts.colorizer_model, backend)?;
         Ok(Self {
             detector,
             generator,
@@ -158,6 +170,7 @@ impl FaceSwapper {
             opts,
             backends: [encoder_backend, generator_backend],
             matting,
+            colorizer,
         })
     }
 
@@ -218,6 +231,9 @@ impl FaceSwapper {
                 color_transfer(&crop, &mut patch, self.opts.color_transfer_strength);
             }
             mask::composite(target, &patch, &self.alpha, forward, 256);
+        }
+        if let Some(colorizer) = self.colorizer.as_mut() {
+            colorizer.apply(target, self.opts.colorizer_blend)?;
         }
         if let Some(matting) = self.matting.as_mut() {
             let alpha = matting.matte(target)?;

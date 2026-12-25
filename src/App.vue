@@ -414,6 +414,20 @@ async function importPreset(event) {
               <ChevronDown :size="15" aria-hidden="true" />
             </div>
           </div>
+          <div class="setting-group">
+            <label for="colorizer-model">{{ l.colorizerModel }}</label>
+            <div class="select-wrap">
+              <select id="colorizer-model" v-model="settings.colorizerModel">
+                <option value="none">{{ l.off }}</option>
+                <option value="deoldify">{{ l.deoldify }}</option>
+              </select>
+              <ChevronDown :size="15" aria-hidden="true" />
+            </div>
+            <div v-if="settings.colorizerModel !== 'none'" class="range-control">
+              <label for="colorizer-blend">{{ l.colorizerBlend }} <output>{{ Math.round(settings.colorizerBlend * 100) }}%</output></label>
+              <input id="colorizer-blend" type="range" min="0" max="1" step="0.01" v-model.number="settings.colorizerBlend" />
+            </div>
+          </div>
           <div class="setting-group preset-actions">
             <button type="button" class="secondary" @click="exportPreset"><ArrowDownToLine :size="15" aria-hidden="true" /> {{ l.exportPreset }}</button>
             <button type="button" class="secondary" @click="presetFile?.click()"><ArrowUpFromLine :size="15" aria-hidden="true" /> {{ l.importPreset }}</button>

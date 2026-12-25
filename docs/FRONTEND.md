@@ -23,3 +23,5 @@ npm run build
 - [图片工坊界面（纯浏览器预览）](photo-studio-preview.png)
 - [视频工坊界面（模拟 IPC）](video-studio-preview.png)
 - 当通过 `stage-assets.ps1` 提供 `MODNet.onnx` 或 `RMBG14.onnx` 时，可在图片/视频工作区启用背景抠图并选择模糊、黑、白或绿幕填充；未提供模型时启用任务会明确报错，不会静默降级。
+
+- 提供 `DeOldify.onnx` 后，可启用原生 DeOldify 黑白上色，并调节上色强度；未提供权重时启用任务会明确报错。

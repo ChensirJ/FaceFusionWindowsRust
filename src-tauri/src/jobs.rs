@@ -13,7 +13,8 @@ use std::{
 use crate::{
     engine::{
         session::{self, ActiveBackend, Backend},
-        BackgroundFill, FaceOrder, FaceSwapper, MaskMode, MattingModel, NoFace, SwapOptions,
+        BackgroundFill, ColorizerModel, FaceOrder, FaceSwapper, MaskMode, MattingModel, NoFace,
+        SwapOptions,
     },
     pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
 };
@@ -51,6 +52,9 @@ fn default_keep_audio() -> bool {
 
 fn default_background_fill() -> BackgroundFill {
     BackgroundFill::Blur
+}
+fn default_colorizer_blend() -> f32 {
+    1.0
 }
 
 #[derive(Deserialize)]
@@ -91,6 +95,10 @@ pub struct Request {
     pub matting_model: MattingModel,
     #[serde(default = "default_background_fill")]
     pub background_fill: BackgroundFill,
+    #[serde(default)]
+    pub colorizer_model: ColorizerModel,
+    #[serde(default = "default_colorizer_blend")]
+    pub colorizer_blend: f32,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
@@ -295,6 +303,8 @@ pub fn run(
         color_transfer_strength: request.color_transfer_strength,
         matting_model: request.matting_model,
         background_fill: request.background_fill,
+        colorizer_model: request.colorizer_model,
+        colorizer_blend: request.colorizer_blend,
         ..SwapOptions::default()
     };
     let mut processor = FaceSwapper::prepare(&refs, &resources.models, backend, options)?;

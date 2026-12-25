@@ -20,6 +20,8 @@
   "keepAudio": true,
   "mattingModel": "none",
   "backgroundFill": "blur",
+  "colorizerModel": "none",
+  "colorizerBlend": 1.0,
   "blend": 1.0,
   "feather": 0.35,
   "hardwareEncode": false
