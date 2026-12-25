@@ -151,8 +151,12 @@ impl LivePortraitProcessor {
             }
         }
         let alpha = mask::alpha(512, 0.25, mask::MaskMode::Oval);
+        let patch_values: Vec<[f32; 3]> = patch
+            .pixels()
+            .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+            .collect();
         let mut out = image.clone();
-        mask::composite(&mut out, &patch, &alpha, forward, 512);
+        mask::composite(&mut out, &patch_values, &alpha, forward, 512);
         Ok(out)
     }
 }
