@@ -11,7 +11,7 @@
 - 视频管道逐帧处理，不生成大量临时图片；无脸帧保留，输出 MP4，支持 H.264/HEVC、10–100 质量档位、1080p/720p/480p 输出限制和可选原音轨（不兼容时可转 AAC）。硬件编码会按所选编码试 NVENC / AMF / QSV，最后回退对应的 libx264/libx265。不覆盖输入或已有输出文件，失败和取消不提交成品。
 - 默认 4 个 CPU 推理线程、一次一个任务，视频只处理当前帧。按 4 核 8 GB 的使用条件设计；尚无 Windows 下的内存实测或 GTX 1060 性能数据。低内存机器建议先用 720p 短片，虚拟机优先选择 CPU。
 
-**仍有限制**：GFPGAN/RealESRGAN/Wav2Lip、FLUX 逐帧生成、整头替换和 CUDA 专用后端尚未接入主 Rust 管线；BiSeNet 语义区域遮罩也尚未提供。LivePortrait 这里指 ONNX 表情/头部编辑，不是 FLUX 整头替换。此版换的是脸，不会替换整头；视频按固定帧率导出，VFR 输入会重采样；不保留字幕和附加视频流。
+**仍有限制**：Wav2Lip、FLUX 逐帧生成、整头替换和 CUDA 专用后端尚未接入主 Rust 管线；BiSeNet 语义区域遮罩也尚未提供。LivePortrait 这里指 ONNX 表情/头部编辑，不是 FLUX 整头替换。此版换的是脸，不会替换整头；视频按固定帧率导出，VFR 输入会重采样；不保留字幕和附加视频流。
 
 ## GitHub Actions：自动生成 Windows EXE
 
@@ -33,9 +33,11 @@
 
 - `DeOldify.onnx`：黑白上色；
 - `MODNet.onnx` 或 `RMBG14.onnx`：背景抠图；
-- `LivePortrait/live_portrait_feature_extractor.onnx`、`live_portrait_motion_extractor.onnx`、`live_portrait_generator.onnx`、`live_portrait_stitcher.onnx`：表情/头部编辑。
+- `LivePortrait/live_portrait_feature_extractor.onnx`、`live_portrait_motion_extractor.onnx`、`live_portrait_generator.onnx`、`live_portrait_stitcher.onnx`：表情/头部编辑；
+- `gfpgan_1.4.onnx`：脸部增强；
+- `RealESRGANx2.onnx`：全画面增强（视频中会保持输出尺寸）。
 
-GFPGAN、RealESRGAN、Wav2Lip 模型目前只会被保留在资产目录中，尚未接入主 Rust 任务管线。
+Wav2Lip、FLUX 逐帧生成、整头替换和 BiSeNet 语义区域遮罩仍未接入主 Rust 任务管线。
 
 ### 运行库
 
