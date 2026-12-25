@@ -1,0 +1,276 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+use facefusion_win::{
+    engine::{session, REQUIRED_MODELS},
+    jobs::{self, Kind, Report, Request, Resources},
+};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+type UiResult<T> = Result<T, String>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    Reference,
+    ImageIn,
+    VideoIn,
+    ImageOut,
+    VideoOut,
+}
+struct AppState {
+    resources: Resources,
+    runtime: UiResult<()>,
+    selection: Mutex<HashMap<PathBuf, Vec<Grant>>>,
+    task: Mutex<Option<(String, Arc<AtomicBool>)>>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    models_ready: bool,
+    dml_available: bool,
+    video_ready: bool,
+    models_dir: PathBuf,
+    details: String,
+}
+
+#[tauri::command]
+fn get_status(state: State<AppState>) -> Status {
+    let missing = REQUIRED_MODELS
+        .iter()
+        .copied()
+        .filter(|name| !state.resources.models.join(name).is_file())
+        .collect::<Vec<_>>();
+    let video_ready = state.resources.ffmpeg.is_file() && state.resources.ffprobe.is_file();
+    let mut messages = vec![];
+    if let Err(msg) = &state.runtime {
+        messages.push(msg.clone());
+    }
+    if !missing.is_empty() {
+        messages.push(format!("缺少模型：{}", missing.join(", ")));
+    }
+    if !video_ready {
+        messages.push("缺少 FFmpeg / FFprobe；只能使用图片工坊。".into());
+    }
+    if messages.is_empty() {
+        messages.push("本地环境就绪。".into());
+    }
+    Status {
+        models_ready: state.runtime.is_ok() && missing.is_empty(),
+        dml_available: state.runtime.is_ok() && session::directml_available(),
+        video_ready,
+        models_dir: state.resources.models.clone(),
+        details: messages.join(" "),
+    }
+}
+
+#[tauri::command]
+async fn pick_files(
+    app: AppHandle,
+    kind: String,
+    suggested_name: Option<String>,
+) -> UiResult<Vec<String>> {
+    let (grant, ext) = match kind.as_str() {
+        "reference" => (Grant::Reference, &["png", "jpg", "jpeg", "webp"][..]),
+        "image" => (Grant::ImageIn, &["png", "jpg", "jpeg", "webp"][..]),
+        "video" => (
+            Grant::VideoIn,
+            &["mp4", "mov", "mkv", "avi", "webm", "m4v"][..],
+        ),
+        "image-output" => (Grant::ImageOut, &["png", "jpg", "jpeg"][..]),
+        "video-output" => (Grant::VideoOut, &["mp4"][..]),
+        _ => return Err("未知文件类型".into()),
+    };
+    let writing = matches!(grant, Grant::ImageOut | Grant::VideoOut);
+    let mut dialog = app.dialog().file().add_filter("FaceFusion", ext);
+    if let Some(name) = suggested_name
+        .as_ref()
+        .and_then(|s| Path::new(s).file_name())
+        .filter(|_| writing)
+    {
+        dialog = dialog.set_file_name(name.to_string_lossy().into_owned());
+    }
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        if writing {
+            dialog.blocking_save_file().into_iter().collect::<Vec<_>>()
+        } else if grant == Grant::Reference {
+            dialog
+                .blocking_pick_files()
+                .unwrap_or_default()
+                .into_iter()
+                .take(8)
+                .collect()
+        } else {
+            dialog.blocking_pick_file().into_iter().collect()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut paths = vec![];
+    let state = app.state::<AppState>();
+    let mut selection = state.selection.lock().map_err(|e| e.to_string())?;
+    for selected in raw {
+        let mut p = selected.into_path().map_err(|e| e.to_string())?;
+        if writing && p.extension().is_none() {
+            p.set_extension(ext[0]);
+        }
+        let suffix = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !ext.contains(&suffix.as_str()) {
+            return Err("文件扩展名不受支持".into());
+        }
+        if writing && p.exists() {
+            return Err("请选择新的输出文件；不会覆盖已有文件。".into());
+        }
+        if !writing {
+            app.asset_protocol_scope()
+                .allow_file(&p)
+                .map_err(|e| e.to_string())?;
+        }
+        paths.push(p.to_str().ok_or("文件路径无法用 Unicode 表示")?.to_owned());
+        let grants = selection.entry(p).or_default();
+        if !grants.contains(&grant) {
+            grants.push(grant);
+        }
+    }
+    Ok(paths)
+}
+
+struct Running(AppHandle);
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Ok(mut task) = self.0.state::<AppState>().task.lock() {
+            *task = None;
+        }
+    }
+}
+
+#[tauri::command]
+async fn start_job(app: AppHandle, request: Request) -> UiResult<Report> {
+    let state = app.state::<AppState>();
+    state.runtime.clone()?;
+    let (input, output) = match request.kind {
+        Kind::Image => (Grant::ImageIn, Grant::ImageOut),
+        Kind::Video => (Grant::VideoIn, Grant::VideoOut),
+    };
+    {
+        let selected = state.selection.lock().map_err(|e| e.to_string())?;
+        let granted = |p: &Path, g| selected.get(p).is_some_and(|v| v.contains(&g));
+        if !granted(&request.target, input)
+            || !granted(&request.output, output)
+            || !request
+                .references
+                .iter()
+                .all(|p| granted(p, Grant::Reference))
+        {
+            return Err("请先用文件选择器选择输入和输出".into());
+        }
+    }
+    if request.job_id.is_empty() || request.job_id.len() > 128 {
+        return Err("任务编号无效".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut task = state.task.lock().map_err(|e| e.to_string())?;
+        if task.is_some() {
+            return Err("已有任务运行中".into());
+        }
+        *task = Some((request.job_id.clone(), cancel.clone()));
+    }
+    let resources = state.resources.clone();
+    let guard = Running(app.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _release = guard;
+        let report = jobs::run(request, resources, cancel, |value| {
+            let _ = app.emit("job-progress", value);
+        })
+        .map_err(|e| format!("{e:#}"))?;
+        let _ = app.asset_protocol_scope().allow_file(&report.output);
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("任务线程异常：{e}"))?
+}
+
+#[tauri::command]
+fn cancel_job(state: State<AppState>, job_id: String) -> UiResult<()> {
+    if let Some((current, cancel)) = state.task.lock().map_err(|e| e.to_string())?.as_ref() {
+        if current == &job_id {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+fn main() {
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+            let installed = app.path().resource_dir()?.join("resources");
+            let base = if cfg!(debug_assertions) && !installed.join("models").is_dir() {
+                local
+            } else {
+                installed
+            };
+            let bin = base.join("bin");
+            let (ffmpeg, ffprobe, ort) = if cfg!(windows) {
+                ("ffmpeg.exe", "ffprobe.exe", "onnxruntime.dll")
+            } else if cfg!(target_os = "macos") {
+                ("ffmpeg", "ffprobe", "libonnxruntime.dylib")
+            } else {
+                ("ffmpeg", "ffprobe", "libonnxruntime.so")
+            };
+            let dev = |name, default: PathBuf| {
+                if cfg!(debug_assertions) {
+                    if let Some(path) = std::env::var_os(name) {
+                        return PathBuf::from(path);
+                    }
+                }
+                default
+            };
+            let resources = Resources {
+                models: dev("FACEFUSION_RUST_MODELS", base.join("models")),
+                ffmpeg: dev("FACEFUSION_RUST_FFMPEG", bin.join(ffmpeg)),
+                ffprobe: dev("FACEFUSION_RUST_FFPROBE", bin.join(ffprobe)),
+            };
+            let runtime = session::init_library(&dev("FACEFUSION_RUST_ORT", bin.join(ort)))
+                .map_err(|e| format!("{e:#}"));
+            app.manage(AppState {
+                resources,
+                runtime,
+                selection: Mutex::default(),
+                task: Mutex::default(),
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if let Some(state) = window.try_state::<AppState>() {
+                    if let Ok(task) = state.task.lock() {
+                        if let Some((_, cancel)) = task.as_ref() {
+                            cancel.store(true, Ordering::Relaxed);
+                            // Let FFmpeg children and unfinished output clean up before exiting.
+                            api.prevent_close();
+                        }
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_status, pick_files, start_job, cancel_job
+        ])
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        eprintln!("FaceFusion Studio: {e}");
+    }
+}

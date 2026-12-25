@@ -1,0 +1,37 @@
+[package]
+name = "facefusion-win"
+version = "0.1.0"
+edition = "2021"
+description = "Offline image and video face swap studio"
+license = "MIT"
+default-run = "facefusion-win"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
+
+[[bin]]
+name = "facefusion-win"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "ff-swap"
+path = "src/bin/ff-swap.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+tempfile = "3"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24"] }
+tauri = { version = "2", features = ["protocol-asset"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["directml"] }
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }

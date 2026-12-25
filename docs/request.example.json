@@ -1,0 +1,22 @@
+{
+  "jobId": "local-example-01",
+  "kind": "image",
+  "references": ["/path/to/reference.jpg"],
+  "target": "/path/to/target.jpg",
+  "output": "/path/to/new-output.png",
+  "backend": "cpu",
+  "deviceId": 0,
+  "threads": 2,
+  "confidence": 0.75,
+  "faceIndex": 0,
+  "allFaces": false,
+  "faceOrder": "largest",
+  "maskMode": "oval",
+  "colorTransfer": false,
+  "colorTransferStrength": 0.65,
+  "videoCodec": "h264",
+  "videoQuality": 80,
+  "blend": 1.0,
+  "feather": 0.35,
+  "hardwareEncode": false
+}
