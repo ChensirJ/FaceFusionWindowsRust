@@ -13,8 +13,8 @@ use std::{
 use crate::{
     engine::{
         session::{self, ActiveBackend, Backend},
-        BackgroundFill, ColorizerModel, FaceOrder, FaceSwapper, MaskMode, MattingModel, NoFace,
-        SwapOptions,
+        BackgroundFill, ColorizerModel, FaceEditParams, FaceOrder, FaceSwapper, LivePortraitModel,
+        MaskMode, MattingModel, NoFace, SwapOptions,
     },
     pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
 };
@@ -99,6 +99,12 @@ pub struct Request {
     pub colorizer_model: ColorizerModel,
     #[serde(default = "default_colorizer_blend")]
     pub colorizer_blend: f32,
+    #[serde(default)]
+    pub liveportrait_model: LivePortraitModel,
+    #[serde(default)]
+    pub face_editor_enabled: bool,
+    #[serde(default)]
+    pub face_editor: FaceEditParams,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
@@ -305,6 +311,9 @@ pub fn run(
         background_fill: request.background_fill,
         colorizer_model: request.colorizer_model,
         colorizer_blend: request.colorizer_blend,
+        liveportrait_model: request.liveportrait_model,
+        face_editor_enabled: request.face_editor_enabled,
+        face_editor: request.face_editor,
         ..SwapOptions::default()
     };
     let mut processor = FaceSwapper::prepare(&refs, &resources.models, backend, options)?;
@@ -418,6 +427,9 @@ mod tests {
             background_fill: BackgroundFill::Blur,
             colorizer_model: ColorizerModel::None,
             colorizer_blend: 1.0,
+            liveportrait_model: LivePortraitModel::None,
+            face_editor_enabled: false,
+            face_editor: FaceEditParams::default(),
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,

@@ -428,6 +428,23 @@ async function importPreset(event) {
               <input id="colorizer-blend" type="range" min="0" max="1" step="0.01" v-model.number="settings.colorizerBlend" />
             </div>
           </div>
+          <div class="setting-group">
+            <label for="liveportrait-model">{{ l.livePortraitModel }}</label>
+            <div class="select-wrap">
+              <select id="liveportrait-model" v-model="settings.livePortraitModel">
+                <option value="none">{{ l.off }}</option>
+                <option value="onnx">LivePortrait ONNX</option>
+              </select>
+              <ChevronDown :size="15" aria-hidden="true" />
+            </div>
+            <label class="check-wrap"><input type="checkbox" v-model="settings.faceEditorEnabled" :disabled="settings.livePortraitModel === 'none'" /> {{ l.faceEditorEnabled }}</label>
+            <div v-if="settings.faceEditorEnabled && settings.livePortraitModel !== 'none'" class="range-control">
+              <label>{{ l.faceEditorStrength }}</label>
+              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editSmile" />
+              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editMouthOpen" />
+              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editHeadYaw" />
+            </div>
+          </div>
           <div class="setting-group preset-actions">
             <button type="button" class="secondary" @click="exportPreset"><ArrowDownToLine :size="15" aria-hidden="true" /> {{ l.exportPreset }}</button>
             <button type="button" class="secondary" @click="presetFile?.click()"><ArrowUpFromLine :size="15" aria-hidden="true" /> {{ l.importPreset }}</button>

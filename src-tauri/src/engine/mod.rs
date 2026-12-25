@@ -3,6 +3,7 @@
 mod colorizer;
 mod detector;
 mod geometry;
+mod liveportrait;
 mod mask;
 mod matting;
 pub mod session;
@@ -15,6 +16,7 @@ use std::path::Path;
 
 pub use colorizer::{ColorizerModel, ColorizerProcessor};
 pub use detector::{FaceOrder, NoFace};
+pub use liveportrait::{FaceEditParams, LivePortraitModel, LivePortraitProcessor};
 pub use mask::MaskMode;
 pub use matting::{composite_background, BackgroundFill, MattingModel, MattingProcessor};
 use session::{ActiveBackend, Backend};
@@ -47,6 +49,9 @@ pub struct SwapOptions {
     pub background_fill: BackgroundFill,
     pub colorizer_model: ColorizerModel,
     pub colorizer_blend: f32,
+    pub liveportrait_model: LivePortraitModel,
+    pub face_editor_enabled: bool,
+    pub face_editor: FaceEditParams,
 }
 
 impl Default for SwapOptions {
@@ -65,6 +70,9 @@ impl Default for SwapOptions {
             background_fill: BackgroundFill::Blur,
             colorizer_model: ColorizerModel::None,
             colorizer_blend: 1.0,
+            liveportrait_model: LivePortraitModel::None,
+            face_editor_enabled: false,
+            face_editor: FaceEditParams::default(),
         }
     }
 }
@@ -99,6 +107,7 @@ pub struct FaceSwapper {
     backends: [ActiveBackend; 2],
     matting: Option<MattingProcessor>,
     colorizer: Option<ColorizerProcessor>,
+    liveportrait: Option<LivePortraitProcessor>,
 }
 
 impl FaceSwapper {
@@ -158,6 +167,11 @@ impl FaceSwapper {
         let (generator, generator_backend) = session::create(&generator_path, backend)?;
         let matting = MattingProcessor::load(models, opts.matting_model, backend)?;
         let colorizer = ColorizerProcessor::load(models, opts.colorizer_model, backend)?;
+        let liveportrait = if opts.face_editor_enabled {
+            LivePortraitProcessor::load(models, opts.liveportrait_model, backend)?
+        } else {
+            None
+        };
         Ok(Self {
             detector,
             generator,
@@ -171,6 +185,7 @@ impl FaceSwapper {
             backends: [encoder_backend, generator_backend],
             matting,
             colorizer,
+            liveportrait,
         })
     }
 
@@ -199,8 +214,8 @@ impl FaceSwapper {
             vec![detector::landmarks(&mut self.detector, target, &self.opts)?]
         };
         let plane = 256 * 256;
-        for points in faces {
-            let (crop, forward) = geometry::align(target, points, geometry::SWAP, 256)?;
+        for points in &faces {
+            let (crop, forward) = geometry::align(target, *points, geometry::SWAP, 256)?;
             let image_input =
                 Tensor::from_array(([1, 3, 256, 256], nchw(&crop, false, 1.0 / 127.5, -1.0)))?;
             let identity = Tensor::from_array(([1, 512], self.identity.to_vec()))?;
@@ -231,6 +246,12 @@ impl FaceSwapper {
                 color_transfer(&crop, &mut patch, self.opts.color_transfer_strength);
             }
             mask::composite(target, &patch, &self.alpha, forward, 256);
+        }
+        if let Some(editor) = self.liveportrait.as_mut() {
+            for points in &faces {
+                let edited = editor.apply(target, *points, self.opts.face_editor)?;
+                *target = edited;
+            }
         }
         if let Some(colorizer) = self.colorizer.as_mut() {
             colorizer.apply(target, self.opts.colorizer_blend)?;
