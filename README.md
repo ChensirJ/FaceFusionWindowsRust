@@ -78,7 +78,7 @@ FFmpeg 集成测试需要本机 `ffmpeg` 和 `ffprobe`。运行桌面版前设 `
 cargo tauri dev
 ```
 
-无 GUI 调试用 `ff-swap`，其参数是 ORT 库、模型目录、FFmpeg、FFprobe、任务 JSON。示例在 [request.example.json](docs/request.example.json)。[前端用法及预览](docs/FRONTEND.md) · [验证记录](docs/VALIDATION.md)
+无 GUI 调试用 `ff-swap`，其参数是 ORT 库、模型目录、FFmpeg、FFprobe、任务 JSON。示例在 [request.example.json](docs/request.example.json)。[前端用法及预览](docs/FRONTEND.md) · [中国大陆镜像说明](docs/DOMESTIC_MIRRORS.md) · [验证记录](docs/VALIDATION.md)
 
 ## 架构与下一阶段
 
