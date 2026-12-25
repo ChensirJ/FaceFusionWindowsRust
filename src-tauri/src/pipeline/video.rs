@@ -28,6 +28,27 @@ pub enum VideoCodec {
     Hevc,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoResolution {
+    #[default]
+    Original,
+    P1080,
+    P720,
+    P480,
+}
+
+impl VideoResolution {
+    fn max_edge(self) -> Option<u32> {
+        match self {
+            Self::Original => None,
+            Self::P1080 => Some(1920),
+            Self::P720 => Some(1280),
+            Self::P480 => Some(854),
+        }
+    }
+}
+
 impl VideoCodec {
     pub fn cpu_encoder(self) -> &'static str {
         match self {
@@ -54,6 +75,8 @@ pub struct VideoOptions {
     /// User-facing quality (10 worst … 100 best), mapped to encoder CRF for
     /// software encoders. Hardware encoders keep their driver defaults.
     pub quality: u8,
+    pub resolution: VideoResolution,
+    pub keep_audio: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -122,7 +145,13 @@ pub fn process_video(
         input != output && !output.exists(),
         "Input and output must be different files, and output must not exist"
     );
-    let media = probe(&options.ffprobe, &input, demuxer, cancel)?;
+    let media = probe(
+        &options.ffprobe,
+        &input,
+        demuxer,
+        options.resolution,
+        cancel,
+    )?;
 
     let mut encoder = pick_encoder(options, &media, cancel)?;
     loop {
@@ -145,6 +174,7 @@ pub fn process_video(
             &media,
             encoder,
             options.quality,
+            options.keep_audio,
             cancel,
             &mut transform,
             &mut on_progress,
@@ -254,7 +284,13 @@ fn ratio(value: &str, separator: char) -> Option<(u32, u32)> {
     (num > 0 && den > 0).then_some((num, den))
 }
 
-fn probe(ffprobe: &Path, input: &Path, demuxer: &str, cancel: &AtomicBool) -> Result<Media> {
+fn probe(
+    ffprobe: &Path,
+    input: &Path,
+    demuxer: &str,
+    resolution: VideoResolution,
+    cancel: &AtomicBool,
+) -> Result<Media> {
     let mut proc = Process::spawn(command(ffprobe).args([
             "-v", "error", "-protocol_whitelist", "file", "-f", demuxer,
             "-show_entries",
@@ -321,7 +357,17 @@ fn probe(ffprobe: &Path, input: &Path, demuxer: &str, cancel: &AtomicBool) -> Re
         90 | 270 => (h, display_w as u32),
         _ => bail!("Only right-angle video rotation metadata is supported"),
     };
-    let (width, height) = (vw.div_ceil(2) * 2, vh.div_ceil(2) * 2);
+    let (mut width, mut height) = (vw.div_ceil(2) * 2, vh.div_ceil(2) * 2);
+    if let Some(max_edge) = resolution.max_edge() {
+        let edge = width.max(height);
+        if edge > max_edge {
+            let scale = max_edge as f64 / edge as f64;
+            width = ((width as f64 * scale).round() as u32).max(2).div_ceil(2) * 2;
+            height = ((height as f64 * scale).round() as u32).max(2).div_ceil(2) * 2;
+        }
+    }
+    let visible_width = width;
+    let visible_height = height;
     ensure!(
         width <= 4096 && height <= 4096 && width * height <= MAX_PIXELS,
         "Video too large after rotation/aspect normalization"
@@ -367,8 +413,8 @@ fn probe(ffprobe: &Path, input: &Path, demuxer: &str, cancel: &AtomicBool) -> Re
     Ok(Media {
         width,
         height,
-        visible_width: vw,
-        visible_height: vh,
+        visible_width,
+        visible_height,
         fps: format!("{num}/{den}"),
         frames,
         passthrough_audio,
@@ -460,6 +506,7 @@ fn encoding_attempt(
     media: &Media,
     encoder: &'static str,
     quality: u8,
+    keep_audio: bool,
     cancel: &AtomicBool,
     transform: &mut impl FnMut(&mut RgbImage) -> Result<()>,
     on_progress: &mut impl FnMut(VideoProgress),
@@ -533,8 +580,6 @@ fn encoding_attempt(
         .args([
             "-map",
             "0:v:0",
-            "-map",
-            "1:a?",
             "-map_metadata",
             "-1",
             "-map_chapters",
@@ -543,6 +588,11 @@ fn encoding_attempt(
             encoder,
             "-pix_fmt",
             "yuv420p",
+        ]);
+    if keep_audio {
+        builder.args([
+            "-map",
+            "1:a?",
             "-c:a",
             if media.passthrough_audio {
                 "copy"
@@ -550,6 +600,9 @@ fn encoding_attempt(
                 "aac"
             },
         ]);
+    } else {
+        builder.arg("-an");
+    }
     if encoder == "libx264" || encoder == "libx265" {
         let crf = quality_to_crf(quality).to_string();
         builder.args([
@@ -793,6 +846,7 @@ mod tests {
         assert_eq!(quality_to_crf(10), 40);
         assert_eq!(VideoCodec::H264.cpu_encoder(), "libx264");
         assert_eq!(VideoCodec::Hevc.cpu_encoder(), "libx265");
+        assert_eq!(VideoResolution::P720.max_edge(), Some(1280));
     }
 
     #[test]
@@ -841,6 +895,8 @@ mod tests {
             hardware_encode: false,
             codec: VideoCodec::H264,
             quality: 80,
+            resolution: VideoResolution::Original,
+            keep_audio: true,
         }
     }
 

@@ -15,7 +15,7 @@ use crate::{
         session::{self, ActiveBackend, Backend},
         FaceOrder, FaceSwapper, MaskMode, NoFace, SwapOptions,
     },
-    pipeline::video::{process_video, VideoCodec, VideoOptions},
+    pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
 };
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -43,6 +43,10 @@ fn default_color_transfer_strength() -> f32 {
 
 fn default_video_quality() -> u8 {
     80
+}
+
+fn default_keep_audio() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -75,6 +79,10 @@ pub struct Request {
     pub video_codec: VideoCodec,
     #[serde(default = "default_video_quality")]
     pub video_quality: u8,
+    #[serde(default)]
+    pub video_resolution: VideoResolution,
+    #[serde(default = "default_keep_audio")]
+    pub keep_audio: bool,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
@@ -319,6 +327,8 @@ pub fn run(
                     hardware_encode: request.hardware_encode,
                     codec: request.video_codec,
                     quality: request.video_quality,
+                    resolution: request.video_resolution,
+                    keep_audio: request.keep_audio,
                 },
                 &cancel,
                 |frame| {
@@ -382,6 +392,8 @@ mod tests {
             color_transfer_strength: 0.65,
             video_codec: VideoCodec::H264,
             video_quality: 80,
+            video_resolution: VideoResolution::Original,
+            keep_audio: true,
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,
@@ -472,6 +484,11 @@ mod tests {
         assert_eq!(request.color_transfer_strength, 0.65);
         assert!(matches!(request.video_codec, VideoCodec::H264));
         assert_eq!(request.video_quality, 80);
+        assert!(matches!(
+            request.video_resolution,
+            VideoResolution::Original
+        ));
+        assert!(request.keep_audio);
         assert!(matches!(request.face_order, FaceOrder::Largest));
         assert!(matches!(request.mask_mode, MaskMode::Oval));
         assert!(!request.hardware_encode);

@@ -16,6 +16,8 @@
   "colorTransferStrength": 0.65,
   "videoCodec": "h264",
   "videoQuality": 80,
+  "videoResolution": "original",
+  "keepAudio": true,
   "blend": 1.0,
   "feather": 0.35,
   "hardwareEncode": false

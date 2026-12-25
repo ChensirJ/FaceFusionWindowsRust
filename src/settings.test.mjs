@@ -15,11 +15,13 @@ test('JSON preset round-trip and unknown fields are excluded', () => {
     colorTransferStrength: 0.8,
     videoCodec: 'hevc',
     videoQuality: 92,
+    videoResolution: 'p720',
+    keepAudio: false,
     path: '/local/file',
   };
   assert.deepEqual(parsePreset(encodePreset(x)), {
     ...defaults, backend: 'cpu', blend: 0.6, faceIndex: 2, faceMode: 'many',
-    faceOrder: 'left-to-right', maskMode: 'box', colorTransfer: true, colorTransferStrength: 0.8, videoCodec: 'hevc', videoQuality: 92,
+    faceOrder: 'left-to-right', maskMode: 'box', colorTransfer: true, colorTransferStrength: 0.8, videoCodec: 'hevc', videoQuality: 92, videoResolution: 'p720', keepAudio: false,
   });
   assert.throws(() => parsePreset('{"schema":"old"}'));
 });
@@ -66,6 +68,12 @@ test('color transfer settings are sanitized and preserved in requests', () => {
   const request = requestSettings(value);
   assert.equal(request.colorTransfer, true);
   assert.equal(request.colorTransferStrength, 1);
+});
+test('video output settings are constrained', () => {
+  const value = sanitizeSettings({ videoResolution: 'p720', keepAudio: false });
+  assert.equal(value.videoResolution, 'p720');
+  assert.equal(value.keepAudio, false);
+  assert.equal(sanitizeSettings({ videoResolution: '4k' }).videoResolution, 'original');
 });
 test('video codec and quality settings are bounded', () => {
   const value = sanitizeSettings({ videoCodec: 'hevc', videoQuality: 120 });

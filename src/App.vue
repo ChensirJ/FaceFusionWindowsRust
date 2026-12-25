@@ -380,6 +380,17 @@ async function importPreset(event) {
               <label for="video-quality">{{ l.videoQuality }} <output>{{ settings.videoQuality }}</output></label>
               <input id="video-quality" type="range" min="10" max="100" step="1" v-model.number="settings.videoQuality" />
             </div>
+            <label for="video-resolution">{{ l.videoResolution }}</label>
+            <div class="select-wrap">
+              <select id="video-resolution" v-model="settings.videoResolution">
+                <option value="original">{{ l.originalResolution }}</option>
+                <option value="p1080">1080p</option>
+                <option value="p720">720p</option>
+                <option value="p480">480p</option>
+              </select>
+              <ChevronDown :size="15" aria-hidden="true" />
+            </div>
+            <label class="check-wrap"><input type="checkbox" v-model="settings.keepAudio" /> {{ l.keepAudio }}</label>
             <label class="check-wrap"><input type="checkbox" v-model="settings.hardwareEncode" /> {{ l.encode }}</label>
             <p class="muted">{{ l.encodeHelp }}</p>
           </div>
