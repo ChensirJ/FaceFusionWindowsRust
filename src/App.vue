@@ -34,6 +34,7 @@ const previewMode = ref('result');
 const compareAmount = ref(50);
 const status = ref(null);
 const statusError = ref('');
+const environmentPreparing = ref(false);
 const checking = ref(native);
 const isPicking = ref(false);
 const running = ref(null);
@@ -122,8 +123,10 @@ async function checkStatus() {
 }
 onMounted(async () => {
   mounted = true;
-  try { await invoke('prepare_environment'); }
-  catch (error) { statusError.value = describeError(error); }
+  environmentPreparing.value = true;
+  invoke('prepare_environment').then(() => checkStatus()).catch((error) => {
+    statusError.value = describeError(error);
+  }).finally(() => { environmentPreparing.value = false; });
   try {
     const stop = await subscribe('job-progress', (event) => {
       if (!running.value || event.jobId !== running.value.id) return;
@@ -437,7 +440,8 @@ async function importPreset(event) {
         <details v-if="native" class="runtime">
           <summary><span class="indicator" :data-state="runtimeIndicator[0]"></span>{{ runtimeIndicator[1] }} <ChevronDown :size="15" aria-hidden="true" /></summary>
           <p v-if="status?.modelsDir" class="path-text" :title="status.modelsDir">{{ status.modelsDir }}</p>
-           <p v-if="status?.details || statusError" role="status">{{ statusError || status?.details }}</p>
+           <p v-if="environmentPreparing" role="status">{{ language === 'zh' ? '正在准备运行环境，界面仍可操作…' : 'Preparing the runtime; the interface remains available…' }}</p>
+           <p v-else-if="status?.details || statusError" role="status">{{ statusError || status?.details }}</p>
            <p v-if="status" class="path-text">{{ l.optional }}: {{ status.optionalFeatures?.length ? status.optionalFeatures.join(', ') : l.optionalNone }}</p>
           <button type="button" class="secondary" :disabled="busy || checking" @click="checkStatus">{{ l.refresh }}</button>
         </details>
