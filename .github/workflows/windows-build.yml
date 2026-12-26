@@ -19,12 +19,14 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Install dependencies
         run: npm ci
+      - name: Install FFmpeg
+        run: choco install ffmpeg -y --no-progress
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version '^2' --locked
       - name: Run tests
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
-          npm test
+          node --test src
       - name: Build Tauri installer
         run: cargo tauri build --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
       - name: Package installer and executable
