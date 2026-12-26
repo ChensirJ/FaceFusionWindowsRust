@@ -28,7 +28,8 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
           node --test src
       - name: Build Tauri installer
-        run: cargo tauri build --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+        working-directory: src-tauri
+        run: cargo tauri build --target x86_64-pc-windows-msvc
       - name: Package installer and executable
         shell: pwsh
         run: |
