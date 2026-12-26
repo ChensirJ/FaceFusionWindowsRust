@@ -121,12 +121,16 @@ async function checkStatus() {
   catch (error) { statusError.value = describeError(error); status.value = null; }
   finally { checking.value = false; }
 }
+async function prepareEnvironment() {
+  environmentPreparing.value = true;
+  statusError.value = '';
+  try { await invoke('prepare_environment'); await checkStatus(); }
+  catch (error) { statusError.value = describeError(error); }
+  finally { environmentPreparing.value = false; }
+}
 onMounted(async () => {
   mounted = true;
-  environmentPreparing.value = true;
-  invoke('prepare_environment').then(() => checkStatus()).catch((error) => {
-    statusError.value = describeError(error);
-  }).finally(() => { environmentPreparing.value = false; });
+  prepareEnvironment();
   try {
     const stop = await subscribe('job-progress', (event) => {
       if (!running.value || event.jobId !== running.value.id) return;
@@ -282,7 +286,16 @@ async function importPreset(event) {
       </div>
     </header>
 
-    <div class="layout">
+    <section v-if="environmentPreparing || statusError" class="environment-screen" aria-live="polite">
+      <LoaderCircle :size="42" class="spin" aria-hidden="true" />
+      <h2>{{ language === 'zh' ? '正在准备运行环境' : 'Preparing runtime environment' }}</h2>
+      <p>{{ language === 'zh' ? '正在下载并检查模型、FFmpeg、ONNX Runtime 和 Python 依赖。完成后将自动进入主界面。' : 'Downloading and checking models, FFmpeg, ONNX Runtime and Python dependencies. The main workspace will open when ready.' }}</p>
+      <p class="environment-note">{{ language === 'zh' ? '请保持网络连接，不要关闭窗口。' : 'Keep the network connection active and leave this window open.' }}</p>
+      <p v-if="statusError" class="error-text">{{ statusError }}</p>
+      <button v-if="statusError && !environmentPreparing" type="button" class="primary" @click="prepareEnvironment">{{ language === 'zh' ? '重试环境准备' : 'Retry environment setup' }}</button>
+    </section>
+
+    <div v-else class="layout">
        <aside class="settings">
         <div class="rail-title">
           <SlidersHorizontal :size="18" aria-hidden="true" />

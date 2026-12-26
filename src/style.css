@@ -56,6 +56,11 @@ svg { flex: none; }
 .lang-btn { border: 1px solid var(--edge); background: #171d30; border-radius: 9px; font-size: 12px; min-width: 45px; min-height: 35px; }
 .lang-btn:hover { background: #282d48; }
 .layout { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: calc(100vh - 76px); }
+.environment-screen { min-height: 620px; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 48px; text-align: center; }
+.environment-screen h2 { margin: 8px 0 0; }
+.environment-screen p { max-width: 560px; color: var(--muted); line-height: 1.6; }
+.environment-screen .environment-note { font-size: 13px; }
+.environment-screen .error-text { color: #ff9c9c; }
 .settings { padding: 22px 17px 18px; border-right: 1px solid var(--edge); background: #121729; min-width: 0; }
 .rail-title { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding-right: 2px; }
 .rail-title svg { color: var(--hot); }
