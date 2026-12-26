@@ -27,7 +27,7 @@ enum Grant {
 }
 struct AppState {
     resources: Resources,
-    runtime: UiResult<()>,
+    runtime: Mutex<UiResult<()>>,
     selection: Mutex<HashMap<PathBuf, Vec<Grant>>>,
     task: Mutex<Option<(String, Arc<AtomicBool>)>>,
 }
@@ -44,6 +44,7 @@ struct Status {
 
 #[tauri::command]
 fn get_status(state: State<AppState>) -> Status {
+    let runtime = state.runtime.lock().map(|value| value.clone()).unwrap_or_else(|_| Err("运行时状态读取失败".into()));
     let missing = REQUIRED_MODELS
         .iter()
         .copied()
@@ -62,7 +63,7 @@ fn get_status(state: State<AppState>) -> Status {
     .map(|(key, _, _)| (*key).to_string())
     .collect::<Vec<_>>();
     let mut messages = vec![];
-    if let Err(msg) = &state.runtime {
+    if let Err(msg) = &runtime {
         messages.push(msg.clone());
     }
     if !missing.is_empty() {
@@ -75,8 +76,8 @@ fn get_status(state: State<AppState>) -> Status {
         messages.push("本地环境就绪。".into());
     }
     Status {
-        models_ready: state.runtime.is_ok() && missing.is_empty(),
-        dml_available: state.runtime.is_ok() && session::directml_available(),
+        models_ready: runtime.is_ok() && missing.is_empty(),
+        dml_available: runtime.is_ok() && session::directml_available(),
         video_ready,
         models_dir: state.resources.models.clone(),
         details: messages.join(" "),
@@ -85,7 +86,19 @@ fn get_status(state: State<AppState>) -> Status {
 }
 
 #[tauri::command]
-fn prepare_environment(state: State<AppState>) -> UiResult<Vec<String>> {
+fn prepare_environment(app: AppHandle) -> UiResult<Vec<String>> {
+    let state = app.state::<AppState>();
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let bin = data.join("bin");
+    let python_root = data.join("python");
+    environment::download_windows_runtime(&bin).map_err(|e| format!("运行时下载失败：{e:#}"))?;
+    environment::download_python_runtime(&python_root).map_err(|e| format!("Python 运行时下载失败：{e:#}"))?;
+    let worker = python_root.join("native_onnx_bridge.py");
+    if !worker.is_file() { std::fs::write(&worker, include_str!("../../scripts/native_onnx_bridge.py")).map_err(|e| e.to_string())?; }
+    std::env::set_var("FACEFUSION_PYTHON", python_root.join("python.exe"));
+    let ort = if cfg!(windows) { "onnxruntime.dll" } else if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" };
+    let runtime = session::init_library(&bin.join(ort)).map_err(|e| format!("ONNX Runtime 初始化失败：{e:#}"));
+    *state.runtime.lock().map_err(|e| e.to_string())? = runtime;
     environment::download_models(&state.resources.models).map_err(|e| format!("环境下载失败：{e:#}"))
 }
 
@@ -176,7 +189,7 @@ impl Drop for Running {
 #[tauri::command]
 async fn start_job(app: AppHandle, request: Request) -> UiResult<Report> {
     let state = app.state::<AppState>();
-    state.runtime.clone()?;
+    state.runtime.lock().map_err(|e| e.to_string())?.clone()?;
     let (input, output) = match request.kind {
         Kind::Image => (Grant::ImageIn, Grant::ImageOut),
         Kind::Video => (Grant::VideoIn, Grant::VideoOut),
@@ -243,16 +256,7 @@ fn main() {
             };
             let data_models = app.path().app_data_dir()?.join("models");
             std::fs::create_dir_all(&data_models).map_err(|e| format!("无法创建模型目录：{e}"))?;
-            let python_root = app.path().app_data_dir()?.join("python");
-            environment::download_python_runtime(&python_root).map_err(|e| format!("Python 运行时下载失败：{e:#}"))?;
-            let worker = python_root.join("native_onnx_bridge.py");
-            if !worker.is_file() {
-                std::fs::write(&worker, include_str!("../../scripts/native_onnx_bridge.py"))
-                    .map_err(|e| format!("无法安装 Python worker：{e}"))?;
-            }
-            std::env::set_var("FACEFUSION_PYTHON", python_root.join("python.exe"));
             let bin = if cfg!(windows) { app.path().app_data_dir()?.join("bin") } else { base.join("bin") };
-            environment::download_windows_runtime(&bin).map_err(|e| format!("运行时下载失败：{e:#}"))?;
             let (ffmpeg, ffprobe, ort) = if cfg!(windows) {
                 ("ffmpeg.exe", "ffprobe.exe", "onnxruntime.dll")
             } else if cfg!(target_os = "macos") {
@@ -277,7 +281,7 @@ fn main() {
                 .map_err(|e| format!("{e:#}"));
             app.manage(AppState {
                 resources,
-                runtime,
+                runtime: Mutex::new(runtime),
                 selection: Mutex::default(),
                 task: Mutex::default(),
             });
