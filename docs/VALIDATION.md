@@ -28,8 +28,8 @@
 
 ## 0.1.0 parity 增补（本次）
 
-- `npm test`：10/10 通过，覆盖参数边界、预设往返、全部人脸请求映射和路径默认名。
-- `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`：通过。
-- `npm run build`：Vite 生产构建成功（1564 modules，输出 `dist/assets/index-CX5bFSZf.js`）。构建使用本机已有的 Node 依赖副本；未联网下载依赖。
+- `npm test --prefix WindowsRust`：10/10 通过，覆盖参数边界、预设往返、全部人脸请求映射和路径默认名。
+- `cargo fmt --manifest-path WindowsRust/src-tauri/Cargo.toml -- --check`：通过。
+- `npm run build --prefix WindowsRust`：Vite 生产构建成功（1564 modules，输出 `dist/assets/index-CX5bFSZf.js`）。构建使用本机已有的 Node 依赖副本；未联网下载依赖。
 - Rust `cargo check/test`：本次未完成；环境无法解析 `index.crates.io`，且工作区没有完整 Cargo registry 缓存。
 - 新增的多脸模式、检测阈值、排序/序号、色彩转移、视频编码质量映射与椭圆/矩形遮罩尚未在 Windows x64/ARM64 真机和真实多脸样片上验收。

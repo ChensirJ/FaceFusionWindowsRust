@@ -1,7 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use image::{Rgb, RgbImage};
 
-pub(super) type Points = [[f32; 2]; 5];
+pub type Points = [[f32; 2]; 5];
 
 // Normalized landmarks consumed by the existing ArcFace and HyperSwap weights.
 // HyperSwap's FFHQ crop differs from the ArcFace 112x112 crop.

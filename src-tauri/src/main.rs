@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use facefusion_win::{
     engine::{session, REQUIRED_MODELS},
+    environment,
     jobs::{self, Kind, Report, Request, Resources},
 };
 use serde::Serialize;
@@ -38,6 +39,7 @@ struct Status {
     video_ready: bool,
     models_dir: PathBuf,
     details: String,
+    optional_features: Vec<String>,
 }
 
 #[tauri::command]
@@ -48,6 +50,17 @@ fn get_status(state: State<AppState>) -> Status {
         .filter(|name| !state.resources.models.join(name).is_file())
         .collect::<Vec<_>>();
     let video_ready = state.resources.ffmpeg.is_file() && state.resources.ffprobe.is_file();
+    let optional_features = [
+        ("deoldify", "DeOldify.onnx", "DeOldify 老照片上色"),
+        ("background", "MODNet.onnx", "MODNet 背景抠图"),
+        ("background", "RMBG14.onnx", "RMBG 背景抠图"),
+        ("gfpgan", "gfpgan_1.4.onnx", "GFPGAN 人脸增强"),
+        ("realesrgan", "RealESRGANx2.onnx", "RealESRGAN 超分辨率"),
+    ]
+    .iter()
+    .filter(|(_, file, _)| state.resources.models.join(file).is_file())
+    .map(|(key, _, _)| (*key).to_string())
+    .collect::<Vec<_>>();
     let mut messages = vec![];
     if let Err(msg) = &state.runtime {
         messages.push(msg.clone());
@@ -67,7 +80,13 @@ fn get_status(state: State<AppState>) -> Status {
         video_ready,
         models_dir: state.resources.models.clone(),
         details: messages.join(" "),
+        optional_features,
     }
+}
+
+#[tauri::command]
+fn prepare_environment(state: State<AppState>) -> UiResult<Vec<String>> {
+    environment::download_models(&state.resources.models).map_err(|e| format!("环境下载失败：{e:#}"))
 }
 
 #[tauri::command]
@@ -222,7 +241,18 @@ fn main() {
             } else {
                 installed
             };
-            let bin = base.join("bin");
+            let data_models = app.path().app_data_dir()?.join("models");
+            std::fs::create_dir_all(&data_models).map_err(|e| format!("无法创建模型目录：{e}"))?;
+            let python_root = app.path().app_data_dir()?.join("python");
+            environment::download_python_runtime(&python_root).map_err(|e| format!("Python 运行时下载失败：{e:#}"))?;
+            let worker = python_root.join("native_onnx_bridge.py");
+            if !worker.is_file() {
+                std::fs::write(&worker, include_str!("../../scripts/native_onnx_bridge.py"))
+                    .map_err(|e| format!("无法安装 Python worker：{e}"))?;
+            }
+            std::env::set_var("FACEFUSION_PYTHON", python_root.join("python.exe"));
+            let bin = if cfg!(windows) { app.path().app_data_dir()?.join("bin") } else { base.join("bin") };
+            environment::download_windows_runtime(&bin).map_err(|e| format!("运行时下载失败：{e:#}"))?;
             let (ffmpeg, ffprobe, ort) = if cfg!(windows) {
                 ("ffmpeg.exe", "ffprobe.exe", "onnxruntime.dll")
             } else if cfg!(target_os = "macos") {
@@ -239,7 +269,7 @@ fn main() {
                 default
             };
             let resources = Resources {
-                models: dev("FACEFUSION_RUST_MODELS", base.join("models")),
+                models: dev("FACEFUSION_RUST_MODELS", data_models),
                 ffmpeg: dev("FACEFUSION_RUST_FFMPEG", bin.join(ffmpeg)),
                 ffprobe: dev("FACEFUSION_RUST_FFPROBE", bin.join(ffprobe)),
             };
@@ -267,7 +297,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_status, pick_files, start_job, cancel_job
+            get_status, prepare_environment, pick_files, start_job, cancel_job
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

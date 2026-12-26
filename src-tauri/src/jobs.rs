@@ -12,11 +12,11 @@ use std::{
 
 use crate::{
     engine::{
+        colorizer::Colorizer,
         session::{self, ActiveBackend, Backend},
-        BackgroundFill, ColorizerModel, FaceEditParams, FaceEnhancerModel, FaceOrder, FaceSwapper,
-        FrameEnhancerModel, LivePortraitModel, MaskMode, MattingModel, NoFace, SwapOptions,
+        FaceOrder, FaceSwapper, MaskMode, NoFace, SwapOptions,
     },
-    pipeline::video::{process_video, VideoCodec, VideoOptions, VideoResolution},
+    pipeline::video::{input_fps, process_video, VideoCodec, VideoOptions},
 };
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -34,6 +34,21 @@ pub enum Device {
     DirectMl,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    Swap,
+    Colorize,
+    Background,
+    Upscale,
+    Enhance,
+    Semantic,
+    Liveportrait,
+    Wav2lip,
+    Debugger,
+    Age,
+}
+
 fn default_confidence() -> f32 {
     SwapOptions::default().confidence
 }
@@ -46,23 +61,6 @@ fn default_video_quality() -> u8 {
     80
 }
 
-fn default_keep_audio() -> bool {
-    true
-}
-
-fn default_background_fill() -> BackgroundFill {
-    BackgroundFill::Blur
-}
-fn default_colorizer_blend() -> f32 {
-    1.0
-}
-fn default_enhancer_blend() -> f32 {
-    0.8
-}
-fn default_frame_enhancer_blend() -> f32 {
-    0.85
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -71,6 +69,10 @@ pub struct Request {
     pub references: Vec<PathBuf>,
     pub target: PathBuf,
     pub output: PathBuf,
+    #[serde(default = "default_operation")]
+    pub operation: Operation,
+    #[serde(default = "default_background_fill")]
+    pub background_fill: String,
     pub backend: Device,
     pub device_id: i32,
     pub threads: usize,
@@ -89,41 +91,36 @@ pub struct Request {
     pub color_transfer: bool,
     #[serde(default = "default_color_transfer_strength")]
     pub color_transfer_strength: f32,
+    #[serde(default = "default_mask_scale")] pub mask_scale: f32,
+    #[serde(default)] pub mask_padding: [f32; 4],
     #[serde(default)]
     pub video_codec: VideoCodec,
     #[serde(default = "default_video_quality")]
     pub video_quality: u8,
-    #[serde(default)]
-    pub video_resolution: VideoResolution,
-    #[serde(default = "default_keep_audio")]
-    pub keep_audio: bool,
-    #[serde(default)]
-    pub matting_model: MattingModel,
-    #[serde(default = "default_background_fill")]
-    pub background_fill: BackgroundFill,
-    #[serde(default)]
-    pub colorizer_model: ColorizerModel,
-    #[serde(default = "default_colorizer_blend")]
-    pub colorizer_blend: f32,
-    #[serde(default)]
-    pub liveportrait_model: LivePortraitModel,
-    #[serde(default)]
-    pub face_editor_enabled: bool,
-    #[serde(default)]
-    pub face_editor: FaceEditParams,
-    #[serde(default)]
-    pub face_enhancer_model: FaceEnhancerModel,
-    #[serde(default = "default_enhancer_blend")]
-    pub enhancer_blend: f32,
-    #[serde(default)]
-    pub frame_enhancer_model: FrameEnhancerModel,
-    #[serde(default = "default_frame_enhancer_blend")]
-    pub frame_enhancer_blend: f32,
     pub blend: f32,
     pub feather: f32,
     #[serde(default)]
     pub hardware_encode: bool,
+    #[serde(default)]
+    pub pixel_boost: bool,
+    #[serde(default)] pub live_portrait_pitch: f32,
+    #[serde(default)] pub live_portrait_yaw: f32,
+    #[serde(default)] pub live_portrait_roll: f32,
+    #[serde(default)] pub live_portrait_smile: f32,
+    #[serde(default)] pub live_portrait_mouth_open: f32,
+    #[serde(default)] pub live_portrait_eyebrow: f32,
+    #[serde(default)] pub live_portrait_gaze_h: f32,
+    #[serde(default)] pub live_portrait_gaze_v: f32,
+    #[serde(default)] pub age_direction: f32,
+    #[serde(default)]
+    pub trim_start: f64,
+    #[serde(default)]
+    pub trim_end: f64,
 }
+
+fn default_operation() -> Operation { Operation::Swap }
+fn default_background_fill() -> String { "black".into() }
+fn default_mask_scale() -> f32 { 1.0 }
 
 #[derive(Clone)]
 pub struct Resources {
@@ -156,10 +153,13 @@ pub struct Report {
 /// `ff-swap` diagnostic binary) a deterministic, cheap error instead of
 /// spending time loading a model only to reject an invalid destination.
 fn validate_request(request: &Request) -> Result<()> {
-    ensure!(
-        (1..=8).contains(&request.references.len()),
-        "请选择 1 到 8 张参考图"
-    );
+    if request.operation != Operation::Swap {
+        ensure!(matches!(request.operation, Operation::Wav2lip | Operation::Liveportrait | Operation::Debugger | Operation::Age | Operation::Colorize | Operation::Background | Operation::Upscale | Operation::Enhance | Operation::Semantic), "不支持的扩展模式");
+        ensure!(matches!(request.operation, Operation::Liveportrait) || request.references.is_empty(), "当前扩展模式不需要参考人脸");
+    }
+    if matches!(request.operation, Operation::Swap | Operation::Liveportrait) {
+        ensure!((1..=8).contains(&request.references.len()), "请选择 1 到 8 张参考图");
+    }
     ensure!(
         (0.0..=1.0).contains(&request.blend) && (0.0..=1.0).contains(&request.feather),
         "参数超出范围"
@@ -179,6 +179,9 @@ fn validate_request(request: &Request) -> Result<()> {
         (10..=100).contains(&request.video_quality),
         "视频质量应为 10～100"
     );
+    ensure!(request.trim_start.is_finite() && request.trim_start >= 0.0, "视频开始时间无效");
+    ensure!(request.trim_end.is_finite() && request.trim_end >= 0.0, "视频结束时间无效");
+    ensure!(request.trim_end == 0.0 || request.trim_end > request.trim_start, "视频结束时间必须大于开始时间");
     ensure!(
         !request.job_id.is_empty() && request.job_id.len() <= 128,
         "任务编号无效"
@@ -281,6 +284,12 @@ pub fn run(
 ) -> Result<Report> {
     validate_request(&request)?;
     cancelled(&cancel)?;
+
+    let mut pixel_upscaler = if request.pixel_boost && request.kind == Kind::Video {
+        let boost_backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(request.device_id) };
+        Some(crate::engine::upscaler::Upscaler::load(&resources.models, boost_backend)
+            .context("Pixel Boost 需要 RealESRGANx2.onnx")?)
+    } else { None };
     let emit = |phase, done, total, message| {
         progress(Progress {
             job_id: request.job_id.clone(),
@@ -290,6 +299,170 @@ pub fn run(
             message,
         })
     };
+    if request.operation == Operation::Debugger {
+        ensure!(request.kind == Kind::Image, "Face debugger 当前支持图片");
+        let model = resources.models.join("yunet_2023_mar.onnx");
+        ensure!(model.is_file(), "缺少模型：yunet_2023_mar.onnx");
+        let (mut detector, _) = session::create(&model, Backend::Cpu)?;
+        let source = load_image(&request.target)?;
+        let points = crate::engine::detector::landmarks(&mut detector, &source, &SwapOptions::default())?;
+        let mut result = source;
+        for point in points { let (cx, cy) = (point[0].round() as i32, point[1].round() as i32); for dy in -4..=4 { for dx in -4..=4 { if dx * dx + dy * dy <= 16 { let x = cx + dx; let y = cy + dy; if x >= 0 && y >= 0 && (x as u32) < result.width() && (y as u32) < result.height() { result.put_pixel(x as u32, y as u32, image::Rgb([255, 64, 64])); } } } } }
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "YuNet debugger".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Age {
+        let runtime = crate::engine::age::FranRuntime::resolve()?;
+        let mut session = crate::engine::age::FranSession::new(&runtime)?;
+        let detector_path = resources.models.join("yunet_2023_mar.onnx");
+        let (mut detector, _) = session::create(&detector_path, Backend::Cpu)?;
+        if request.kind == Kind::Image {
+            let source = load_image(&request.target)?;
+            let points = crate::engine::detector::landmarks(&mut detector, &source, &SwapOptions::default())?;
+            let result = session.apply(&source, vec![points], request.age_direction)?;
+            save_image(&request.output, result, &cancel)?;
+            return Ok(Report { output: request.output, backend: format!("FRAN ({})", runtime.root.display()), processed_frames: 1, encoder: None });
+        }
+        let guard_path = resources.models.join("NSFWGuard.onnx");
+        ensure!(guard_path.is_file(), "缺少模型：NSFWGuard.onnx");
+        let (mut guard, _) = session::create(&guard_path, Backend::Cpu)?;
+        let report = process_video(&VideoOptions { ffmpeg: resources.ffmpeg, ffprobe: resources.ffprobe, input: request.target, output: request.output.clone(), hardware_encode: request.hardware_encode, codec: request.video_codec, quality: request.video_quality, trim_start: request.trim_start, trim_end: request.trim_end }, &cancel, |frame| {
+            crate::engine::check_content(&mut guard, frame)?;
+            let points = crate::engine::detector::landmarks(&mut detector, frame, &SwapOptions::default())?;
+            *frame = session.apply(frame, vec![points], request.age_direction)?;
+            Ok(())
+        }, |p| emit("processing", Some(p.processed), p.estimated_total, format!("FRAN · {}", p.encoder)))?;
+        return Ok(Report { output: request.output, backend: format!("FRAN ({})", runtime.root.display()), processed_frames: report.frames, encoder: Some(report.encoder.to_owned()) });
+    }
+    if request.operation == Operation::Wav2lip && request.kind == Kind::Video {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut lips = crate::engine::wav2lip::Wav2Lip::load(&resources.models, backend)?;
+        let guard_path = resources.models.join("NSFWGuard.onnx");
+        anyhow::ensure!(guard_path.is_file(), "缺少模型：NSFWGuard.onnx");
+        let (mut nsfw_guard, _) = session::create(&guard_path, Backend::Cpu)?;
+        let samples = crate::pipeline::audio::decode_pcm16(&resources.ffmpeg, &request.target)?;
+        let fps = input_fps(&resources.ffprobe, &request.target)?;
+        let windows = crate::pipeline::audio::mel_windows(&samples, fps);
+        let mut frame_number = 0u64;
+        let report = process_video(&VideoOptions { ffmpeg: resources.ffmpeg, ffprobe: resources.ffprobe, input: request.target, output: request.output.clone(), hardware_encode: request.hardware_encode, codec: request.video_codec, quality: request.video_quality, trim_start: request.trim_start, trim_end: request.trim_end }, &cancel, |frame| {
+            crate::engine::check_content(&mut nsfw_guard, frame)?;
+            let mel = crate::engine::wav2lip::mel_for_video_frame(&windows, frame_number, fps)?;
+            let generated = lips.drive_frame(frame, mel)?;
+            crate::engine::wav2lip::composite_mouth(frame, &generated);
+            frame_number += 1;
+            Ok(())
+        }, |p| emit("processing", Some(p.processed), p.estimated_total, format!("Wav2Lip · {}", p.encoder)))?;
+        return Ok(Report { output: request.output, backend: "Wav2Lip".into(), processed_frames: report.frames, encoder: Some(report.encoder.to_owned()) });
+    }
+    if request.kind == Kind::Video && matches!(request.operation, Operation::Colorize | Operation::Background | Operation::Upscale | Operation::Enhance | Operation::Semantic) {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let guard_path = resources.models.join("NSFWGuard.onnx");
+        ensure!(guard_path.is_file(), "缺少模型：NSFWGuard.onnx");
+        let (mut guard, _) = session::create(&guard_path, Backend::Cpu)?;
+        let mut pixel_upscaler = if request.pixel_boost {
+            Some(crate::engine::upscaler::Upscaler::load(&resources.models, backend)
+                .context("Pixel Boost 需要 RealESRGANx2.onnx")?)
+        } else { None };
+        let mut processor: Box<dyn FnMut(&mut RgbImage) -> Result<()>> = match request.operation {
+            Operation::Colorize => { let mut model = Colorizer::load(&resources.models, backend)?; Box::new(move |frame| { *frame = model.apply(frame)?; Ok(()) }) }
+            Operation::Background => { let mut model = crate::engine::background::BackgroundRemover::load(&resources.models, backend)?; let fill = match request.background_fill.as_str() { "white" => crate::engine::background::Fill::White, "green" => crate::engine::background::Fill::Green, "transparent" => crate::engine::background::Fill::Transparent, "blur" => crate::engine::background::Fill::Blur, _ => crate::engine::background::Fill::Black }; Box::new(move |frame| { *frame = model.apply(frame, fill)?; Ok(()) }) }
+            Operation::Upscale => { let mut model = crate::engine::upscaler::Upscaler::load(&resources.models, backend)?; Box::new(move |frame| { let size = frame.dimensions(); let enhanced = model.apply(frame)?; *frame = image::imageops::resize(&enhanced, size.0, size.1, image::imageops::FilterType::Lanczos3); Ok(()) }) }
+            Operation::Enhance => { let mut model = crate::engine::enhancer::Enhancer::load(&resources.models, backend)?; Box::new(move |frame| { *frame = model.apply(frame)?; Ok(()) }) }
+            Operation::Semantic => { let mut model = crate::engine::semantic::SemanticMask::load(&resources.models, backend)?; Box::new(move |frame| { *frame = model.apply(frame, [0, 0, 0])?; Ok(()) }) }
+            _ => unreachable!(),
+        };
+        let report = process_video(&VideoOptions { ffmpeg: resources.ffmpeg, ffprobe: resources.ffprobe, input: request.target, output: request.output.clone(), hardware_encode: request.hardware_encode, codec: request.video_codec, quality: request.video_quality, trim_start: request.trim_start, trim_end: request.trim_end }, &cancel, |frame| {
+            crate::engine::check_content(&mut guard, frame)?;
+            processor(frame)?;
+            if let Some(upscaler) = pixel_upscaler.as_mut() {
+                let size = frame.dimensions();
+                let enhanced = upscaler.apply(frame)?;
+                *frame = image::imageops::resize(&enhanced, size.0, size.1, image::imageops::FilterType::Lanczos3);
+            }
+            Ok(())
+        }, |p| emit("processing", Some(p.processed), p.estimated_total, format!("扩展处理 · {}", p.encoder)))?;
+        return Ok(Report { output: request.output, backend: "Video extension".into(), processed_frames: report.frames, encoder: Some(report.encoder.to_owned()) });
+    }
+    if request.operation == Operation::Colorize {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut colorizer = Colorizer::load(&resources.models, backend)?;
+        let source = load_image(&request.target)?;
+        crate::engine::check_image_content(&resources.models, &source)?;
+        emit("processing", Some(0), Some(1), "正在执行 DeOldify 上色".into());
+        let result = colorizer.apply(&source)?;
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "DeOldify".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Background {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut remover = crate::engine::background::BackgroundRemover::load(&resources.models, backend)?;
+        let source = load_image(&request.target)?;
+        crate::engine::check_image_content(&resources.models, &source)?;
+        let fill = match request.background_fill.as_str() { "white" => crate::engine::background::Fill::White, "green" => crate::engine::background::Fill::Green, "transparent" => crate::engine::background::Fill::Transparent, "blur" => crate::engine::background::Fill::Blur, _ => crate::engine::background::Fill::Black };
+        emit("processing", Some(0), Some(1), "正在执行背景抠图".into());
+        let result = remover.apply(&source, fill)?;
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "MODNet/RMBG".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Upscale {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut upscaler = crate::engine::upscaler::Upscaler::load(&resources.models, backend)?;
+        let source = load_image(&request.target)?;
+        crate::engine::check_image_content(&resources.models, &source)?;
+        emit("processing", Some(0), Some(1), "正在执行 RealESRGAN 超分".into());
+        let result = upscaler.apply(&source)?;
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "RealESRGAN".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Enhance {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut enhancer = crate::engine::enhancer::Enhancer::load(&resources.models, backend)?;
+        let source = load_image(&request.target)?;
+        crate::engine::check_image_content(&resources.models, &source)?;
+        emit("processing", Some(0), Some(1), "正在执行 GFPGAN 人脸增强".into());
+        let result = enhancer.apply(&source)?;
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "GFPGAN".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Semantic {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut mask = crate::engine::semantic::SemanticMask::load(&resources.models, backend)?;
+        let source = load_image(&request.target)?;
+        crate::engine::check_image_content(&resources.models, &source)?;
+        emit("processing", Some(0), Some(1), "正在执行 BiSeNet 语义遮罩".into());
+        let result = mask.apply(&source, [0, 0, 0])?;
+        save_image(&request.output, result, &cancel)?;
+        return Ok(Report { output: request.output, backend: "BiSeNet".into(), processed_frames: 1, encoder: None });
+    }
+    if request.operation == Operation::Liveportrait {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let mut runner = crate::engine::liveportrait::LivePortrait::load(&resources.models, backend)?;
+        let reference = load_image(request.references.first().context("LivePortrait 需要参考图")?)?;
+        crate::engine::check_image_content(&resources.models, &reference)?;
+        if request.kind == Kind::Image {
+            let target = load_image(&request.target)?;
+            crate::engine::check_image_content(&resources.models, &target)?;
+            emit("processing", Some(0), Some(1), "正在执行 LivePortrait 驱动".into());
+            let result = runner.drive_frame_with_edits(&reference, &target, [request.live_portrait_pitch, request.live_portrait_yaw, request.live_portrait_roll], request.live_portrait_smile, [request.live_portrait_mouth_open, request.live_portrait_eyebrow, request.live_portrait_gaze_h, request.live_portrait_gaze_v])?;
+            save_image(&request.output, result, &cancel)?;
+            return Ok(Report { output: request.output, backend: "LivePortrait".into(), processed_frames: 1, encoder: None });
+        }
+        let guard_path = resources.models.join("NSFWGuard.onnx");
+        ensure!(guard_path.is_file(), "缺少模型：NSFWGuard.onnx");
+        let (mut nsfw_guard, _) = session::create(&guard_path, Backend::Cpu)?;
+        let report = process_video(&VideoOptions { ffmpeg: resources.ffmpeg, ffprobe: resources.ffprobe, input: request.target, output: request.output.clone(), hardware_encode: request.hardware_encode, codec: request.video_codec, quality: request.video_quality, trim_start: request.trim_start, trim_end: request.trim_end }, &cancel, |frame| {
+            crate::engine::check_content(&mut nsfw_guard, frame)?;
+            let generated = runner.drive_frame_with_edits(&reference, frame, [request.live_portrait_pitch, request.live_portrait_yaw, request.live_portrait_roll], request.live_portrait_smile, [request.live_portrait_mouth_open, request.live_portrait_eyebrow, request.live_portrait_gaze_h, request.live_portrait_gaze_v])?;
+            *frame = image::imageops::resize(&generated, frame.width(), frame.height(), image::imageops::FilterType::Lanczos3);
+            Ok(())
+        }, |p| emit("processing", Some(p.processed), p.estimated_total, format!("LivePortrait · {}", p.encoder)))?;
+        return Ok(Report { output: request.output, backend: "LivePortrait".into(), processed_frames: report.frames, encoder: Some(report.encoder.to_owned()) });
+    }
+    if request.operation == Operation::Wav2lip {
+        let backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(0) };
+        let _model = crate::engine::wav2lip::Wav2Lip::load(&resources.models, backend)?;
+        bail!("Wav2Lip 模型已加载，但当前任务尚未接入音频 mel 提取与视频帧对齐");
+    }
     emit("loading", None, None, "正在读取参考图并载入模型".into());
     session::set_threads(request.threads);
     let backend = match request.backend {
@@ -321,17 +494,8 @@ pub fn run(
         mask_mode: request.mask_mode,
         color_transfer: request.color_transfer,
         color_transfer_strength: request.color_transfer_strength,
-        matting_model: request.matting_model,
-        background_fill: request.background_fill,
-        colorizer_model: request.colorizer_model,
-        colorizer_blend: request.colorizer_blend,
-        face_enhancer_model: request.face_enhancer_model,
-        enhancer_blend: request.enhancer_blend,
-        frame_enhancer_model: request.frame_enhancer_model,
-        frame_enhancer_blend: request.frame_enhancer_blend,
-        liveportrait_model: request.liveportrait_model,
-        face_editor_enabled: request.face_editor_enabled,
-        face_editor: request.face_editor,
+        mask_scale: request.mask_scale,
+        mask_padding: request.mask_padding,
         ..SwapOptions::default()
     };
     let mut processor = FaceSwapper::prepare(&refs, &resources.models, backend, options)?;
@@ -355,6 +519,14 @@ pub fn run(
             );
             let mut result = load_image(&request.target)?;
             processor.apply_in_place(&mut result)?;
+            if request.pixel_boost {
+                let original = result.dimensions();
+                let boost_backend = match request.backend { Device::Auto => Backend::Auto, Device::Cpu => Backend::Cpu, Device::DirectMl => Backend::DirectMl(request.device_id) };
+                let mut upscaler = crate::engine::upscaler::Upscaler::load(&resources.models, boost_backend)
+                    .context("Pixel Boost 需要 RealESRGANx2.onnx")?;
+                result = upscaler.apply(&result)?;
+                result = image::imageops::resize(&result, original.0, original.1, image::imageops::FilterType::Lanczos3);
+            }
             save_image(&request.output, result, &cancel)?;
             (1, None)
         }
@@ -374,15 +546,20 @@ pub fn run(
                     hardware_encode: request.hardware_encode,
                     codec: request.video_codec,
                     quality: request.video_quality,
-                    resolution: request.video_resolution,
-                    keep_audio: request.keep_audio,
+                    trim_start: request.trim_start,
+                    trim_end: request.trim_end,
                 },
                 &cancel,
                 |frame| {
                     match processor.apply_in_place(frame) {
                         Ok(()) => {}
                         Err(e) if e.is::<NoFace>() => {}
-                        Err(e) => return Err(e),
+                    Err(e) => return Err(e),
+                    }
+                    if let Some(upscaler) = pixel_upscaler.as_mut() {
+                        let original = frame.dimensions();
+                        let enhanced = upscaler.apply(frame)?;
+                        *frame = image::imageops::resize(&enhanced, original.0, original.1, image::imageops::FilterType::Lanczos3);
                     }
                     Ok(())
                 },
@@ -427,6 +604,8 @@ mod tests {
             references: vec![reference],
             target,
             output: dir.join(output_name),
+            operation: Operation::Swap,
+            background_fill: "black".into(),
             backend: Device::Cpu,
             device_id: 0,
             threads: 2,
@@ -437,24 +616,25 @@ mod tests {
             mask_mode: MaskMode::Oval,
             color_transfer: false,
             color_transfer_strength: 0.65,
+            mask_scale: 1.0,
+            mask_padding: [0.0; 4],
             video_codec: VideoCodec::H264,
             video_quality: 80,
-            video_resolution: VideoResolution::Original,
-            keep_audio: true,
-            matting_model: MattingModel::None,
-            background_fill: BackgroundFill::Blur,
-            colorizer_model: ColorizerModel::None,
-            colorizer_blend: 1.0,
-            liveportrait_model: LivePortraitModel::None,
-            face_editor_enabled: false,
-            face_editor: FaceEditParams::default(),
-            face_enhancer_model: FaceEnhancerModel::None,
-            enhancer_blend: 0.8,
-            frame_enhancer_model: FrameEnhancerModel::None,
-            frame_enhancer_blend: 0.85,
             blend: 1.0,
             feather: 0.28,
             hardware_encode: false,
+            pixel_boost: false,
+            live_portrait_pitch: 0.0,
+            live_portrait_yaw: 0.0,
+            live_portrait_roll: 0.0,
+            live_portrait_smile: 0.0,
+            live_portrait_mouth_open: 0.0,
+            live_portrait_eyebrow: 0.0,
+            live_portrait_gaze_h: 0.0,
+            live_portrait_gaze_v: 0.0,
+            age_direction: 0.0,
+            trim_start: 0.0,
+            trim_end: 0.0,
         }
     }
 
@@ -542,11 +722,6 @@ mod tests {
         assert_eq!(request.color_transfer_strength, 0.65);
         assert!(matches!(request.video_codec, VideoCodec::H264));
         assert_eq!(request.video_quality, 80);
-        assert!(matches!(
-            request.video_resolution,
-            VideoResolution::Original
-        ));
-        assert!(request.keep_audio);
         assert!(matches!(request.face_order, FaceOrder::Largest));
         assert!(matches!(request.mask_mode, MaskMode::Oval));
         assert!(!request.hardware_encode);

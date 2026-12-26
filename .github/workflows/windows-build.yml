@@ -1,0 +1,41 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      - name: Run tests
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          npm test
+      - name: Build Tauri installer
+        run: cargo tauri build --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Package installer and executable
+        shell: pwsh
+        run: |
+          $out = "FaceFusion-Studio-Windows-${{ github.ref_name }}"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe" $out
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/facefusion-win.exe" $out
+          Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FaceFusion-Studio-Windows
+          path: FaceFusion-Studio-Windows-*.zip

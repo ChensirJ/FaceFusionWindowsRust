@@ -12,12 +12,17 @@ pub enum MaskMode {
 }
 
 /// Feather inward (do not leak past the selected face region).
-pub(super) fn alpha(size: usize, feather: f32, mode: MaskMode) -> Vec<f32> {
+pub(super) fn alpha(size: usize, feather: f32, mode: MaskMode, scale: f32, padding: [f32; 4]) -> Vec<f32> {
     let s = size as f32;
     let mut hard = vec![0.0; size * size];
     for y in 0..size {
         for x in 0..size {
             let (x, y) = (x as f32, y as f32);
+            let pad_x = (padding[1] - padding[3]) * s * 0.25;
+            let pad_y = (padding[2] - padding[0]) * s * 0.25;
+            let scale = scale.clamp(0.5, 1.5);
+            let x = ((x - s * 0.5 - pad_x) / scale + s * 0.5).clamp(0.0, s - 1.0);
+            let y = ((y - s * 0.55 - pad_y) / scale + s * 0.55).clamp(0.0, s - 1.0);
             let inside = match mode {
                 MaskMode::Oval => {
                     let dx = (x - (s * 0.50).round()) / (s * 0.25).round();
@@ -160,7 +165,7 @@ mod tests {
     use super::*;
     #[test]
     fn changes_face_but_not_pixels_outside_mask() {
-        let a = alpha(256, 0.028, MaskMode::Oval);
+        let a = alpha(256, 0.028, MaskMode::Oval, 1.0, [0.0; 4]);
         let input = RgbImage::from_pixel(256, 256, Rgb([12, 35, 69]));
         let patch = vec![[255.0, 26.0, 149.0]; 256 * 256];
         let mut output = input.clone();
@@ -183,5 +188,14 @@ mod tests {
                 assert_eq!(p, q);
             }
         }
+    }
+
+    #[test]
+    fn mask_scale_and_padding_change_alpha_geometry() {
+        let base = alpha(256, 0.0, MaskMode::Oval, 1.0, [0.0; 4]);
+        let enlarged = alpha(256, 0.0, MaskMode::Oval, 1.25, [0.0; 4]);
+        let shifted = alpha(256, 0.0, MaskMode::Oval, 1.0, [0.0, 0.0, 0.0, 0.8]);
+        assert!(enlarged.iter().filter(|value| **value > 0.5).count() > base.iter().filter(|value| **value > 0.5).count());
+        assert_ne!(base, shifted);
     }
 }

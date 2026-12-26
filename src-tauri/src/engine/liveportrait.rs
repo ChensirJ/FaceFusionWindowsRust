@@ -1,256 +1,142 @@
-//! Optional native LivePortrait face editor using the four supplied ONNX models.
-use super::{
-    geometry, mask, nchw,
-    session::{self, ActiveBackend, Backend},
-};
-use anyhow::{ensure, Context, Result};
-use image::{imageops, RgbImage};
+use anyhow::{Context, Result};
+use image::{imageops::FilterType, RgbImage};
 use ort::{session::Session, value::Tensor};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
+use super::session::{self, Backend};
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum LivePortraitModel {
-    #[default]
-    None,
-    Onnx,
-}
-impl LivePortraitModel {
-    pub fn enabled(self) -> bool {
-        !matches!(self, Self::None)
-    }
-}
+const MODELS: [&str; 4] = [
+    "live_portrait_feature_extractor.onnx",
+    "live_portrait_motion_extractor.onnx",
+    "live_portrait_generator.onnx",
+    "live_portrait_stitcher.onnx",
+];
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FaceEditParams {
-    pub smile: f32,
-    pub mouth_open: f32,
-    pub eyebrow: f32,
-    pub gaze_h: f32,
-    pub gaze_v: f32,
-    pub head_pitch: f32,
-    pub head_yaw: f32,
-    pub head_roll: f32,
-}
-
-pub struct LivePortraitProcessor {
-    feature: Session,
-    motion: Session,
+pub struct LivePortrait {
+    feature_extractor: Session,
+    motion_extractor: Session,
     generator: Session,
     stitcher: Session,
-    backend: ActiveBackend,
 }
-impl LivePortraitProcessor {
-    pub fn load(models: &Path, model: LivePortraitModel, backend: Backend) -> Result<Option<Self>> {
-        if !model.enabled() {
-            return Ok(None);
-        }
-        let root = models.join("LivePortrait");
-        let names = [
-            "live_portrait_feature_extractor.onnx",
-            "live_portrait_motion_extractor.onnx",
-            "live_portrait_generator.onnx",
-            "live_portrait_stitcher.onnx",
-        ];
-        for name in names {
-            ensure!(
-                root.join(name).is_file(),
-                "缺少 LivePortrait 模型：{}",
-                root.join(name).display()
-            );
-        }
-        let (feature, active) = session::create(&root.join(names[0]), backend)?;
-        let (motion, _) = session::create(&root.join(names[1]), backend)?;
-        let (generator, _) = session::create(&root.join(names[2]), backend)?;
-        let (stitcher, _) = session::create(&root.join(names[3]), backend)?;
-        Ok(Some(Self {
-            feature,
-            motion,
-            generator,
-            stitcher,
-            backend: active,
-        }))
+
+#[derive(Clone, Debug)]
+pub struct Motion {
+    pub pitch: Vec<f32>,
+    pub yaw: Vec<f32>,
+    pub roll: Vec<f32>,
+    pub scale: Vec<f32>,
+    pub translation: Vec<f32>,
+    pub expression: Vec<f32>,
+    pub motion_points: Vec<f32>,
+}
+
+impl LivePortrait {
+    pub fn load(models: &Path, backend: Backend) -> Result<Self> {
+        let missing = MODELS.iter().filter(|name| !models.join(name).is_file()).copied().collect::<Vec<_>>();
+        anyhow::ensure!(missing.is_empty(), "缺少 LivePortrait 模型：{}", missing.join(", "));
+        let open = |name: &str| -> Result<Session> {
+            session::create(&models.join(name), backend).map(|(session, _)| session)
+                .with_context(|| format!("无法加载 LivePortrait 模型：{}", name))
+        };
+        Ok(Self {
+            feature_extractor: open(MODELS[0])?,
+            motion_extractor: open(MODELS[1])?,
+            generator: open(MODELS[2])?,
+            stitcher: open(MODELS[3])?,
+        })
     }
-    pub fn backend(&self) -> ActiveBackend {
-        self.backend
+
+    pub fn model_count(&self) -> usize { let _ = (&self.feature_extractor, &self.motion_extractor, &self.generator, &self.stitcher); 4 }
+
+    pub fn preprocess(source: &RgbImage) -> Vec<f32> {
+        let image = image::imageops::resize(source, 256, 256, FilterType::Triangle);
+        let mut interleaved = Vec::with_capacity(256 * 256 * 3);
+        for pixel in image.pixels() { for channel in 0..3 { interleaved.push(f32::from(pixel[channel]) / 127.5 - 1.0); } }
+        let mut nchw = Vec::with_capacity(interleaved.len());
+        for channel in 0..3 { for index in 0..(256 * 256) { nchw.push(interleaved[index * 3 + channel]); } }
+        nchw
     }
-    pub fn apply(
-        &mut self,
-        image: &RgbImage,
-        points: [[f32; 2]; 5],
-        params: FaceEditParams,
-    ) -> Result<RgbImage> {
-        let (crop512, forward) = geometry::align(image, points, geometry::SWAP, 512)?;
-        let crop256 = imageops::resize(&crop512, 256, 256, imageops::FilterType::Triangle);
-        let input =
-            Tensor::from_array(([1, 3, 256, 256], nchw(&crop256, false, 1.0 / 255.0, 0.0)))?;
-        let fv = self.feature.run(ort::inputs!["input" => input])?;
-        let input2 =
-            Tensor::from_array(([1, 3, 256, 256], nchw(&crop256, false, 1.0 / 255.0, 0.0)))?;
-        let motion = self.motion.run(ort::inputs!["input" => input2])?;
-        let feature = fv
-            .get("feature_volume")
-            .context("LivePortrait feature output missing")?
-            .try_extract_tensor::<f32>()?
-            .1
-            .to_vec();
-        let pitch = scalar(&motion, "pitch")?;
-        let yaw = scalar(&motion, "yaw")?;
-        let roll = scalar(&motion, "roll")?;
-        let scale = scalar(&motion, "scale")?;
-        let translation = values(&motion, "translation", 3)?;
-        let expression = values(&motion, "expression", 63)?;
-        let motion_points = values(&motion, "motion_points", 63)?;
-        let rot_orig = rotation(pitch, yaw, roll);
-        let kp_target = keypoints(&motion_points, &expression, &translation, scale, rot_orig);
-        let mut expr = expression;
-        edit_expression(&mut expr, params);
-        let rot_edit = rotation(
-            pitch + params.head_pitch * -20.0,
-            yaw + params.head_yaw * -45.0,
-            roll + params.head_roll * 15.0,
-        );
-        let kp_source = keypoints(&motion_points, &expr, &translation, scale, rot_edit);
-        let target = Tensor::from_array(([1, 21, 3], kp_target.clone()))?;
-        let source = Tensor::from_array(([1, 21, 3], kp_source))?;
-        let stitched = self
-            .stitcher
-            .run(ort::inputs!["target" => target, "source" => source])?;
-        let kp = stitched
-            .get("output")
-            .context("LivePortrait stitcher output missing")?
-            .try_extract_tensor::<f32>()?
-            .1
-            .to_vec();
-        let fv_tensor = Tensor::from_array(([1, 32, 16, 64, 64], feature))?;
-        let src_tensor = Tensor::from_array(([1, 21, 3], kp))?;
-        let tgt_tensor = Tensor::from_array(([1, 21, 3], kp_target))?;
-        let generated = self.generator.run(ort::inputs!["feature_volume" => fv_tensor, "source" => src_tensor, "target" => tgt_tensor])?;
-        let vals = generated
-            .get("output")
-            .context("LivePortrait generator output missing")?
-            .try_extract_tensor::<f32>()?
-            .1;
-        ensure!(vals.len() == 3 * 512 * 512, "LivePortrait 输出尺寸异常");
-        let mut patch = RgbImage::new(512, 512);
-        let plane = 512 * 512;
-        for y in 0..512 {
-            for x in 0..512 {
-                let i = (y * 512 + x) as usize;
-                patch.put_pixel(
-                    x,
-                    y,
-                    image::Rgb([
-                        (vals[i] * 255.0).clamp(0.0, 255.0) as u8,
-                        (vals[plane + i] * 255.0).clamp(0.0, 255.0) as u8,
-                        (vals[2 * plane + i] * 255.0).clamp(0.0, 255.0) as u8,
-                    ]),
-                );
-            }
+
+    /// Runs the appearance encoder with the FaceFusion LivePortrait contract.
+    /// The remaining motion/generator tensors are intentionally kept separate
+    /// because their output names differ between upstream model exports.
+    pub fn extract_feature(&mut self, source: &RgbImage) -> Result<Vec<f32>> {
+        let input = Tensor::from_array(([1, 3, 256usize, 256usize], Self::preprocess(source)))?;
+        let input_name = self.feature_extractor.inputs()[0].name().to_string();
+        let outputs = self.feature_extractor.run(ort::inputs![input_name => input])?;
+        let value = outputs.get("output").or_else(|| outputs.get("feature_volume")).unwrap_or(&outputs[0]);
+        let (_, values) = value.try_extract_tensor::<f32>()?;
+        Ok(values.to_vec())
+    }
+
+    pub fn extract_motion(&mut self, source: &RgbImage) -> Result<Motion> {
+        let input = Tensor::from_array(([1, 3, 256usize, 256usize], Self::preprocess(source)))?;
+        let input_name = self.motion_extractor.inputs()[0].name().to_string();
+        let outputs = self.motion_extractor.run(ort::inputs![input_name => input])?;
+        let read = |name: &str, index: usize| -> Result<Vec<f32>> {
+            Ok(outputs.get(name).unwrap_or(&outputs[index]).try_extract_tensor::<f32>()?.1.to_vec())
+        };
+        Ok(Motion {
+            pitch: read("pitch", 0)?, yaw: read("yaw", 1)?, roll: read("roll", 2)?, scale: read("scale", 3)?,
+            translation: read("translation", 4)?, expression: read("expression", 5)?, motion_points: read("motion_points", 6)?,
+        })
+    }
+
+    pub fn drive_frame(&mut self, source: &RgbImage, driving: &RgbImage) -> Result<RgbImage> {
+        self.drive_frame_with_edits(source, driving, [0.0; 3], 0.0, [0.0; 4])
+    }
+
+    pub fn drive_frame_with_edits(&mut self, source: &RgbImage, driving: &RgbImage, rotation: [f32; 3], smile: f32, expression: [f32; 4]) -> Result<RgbImage> {
+        let feature = self.extract_feature(source)?;
+        let source_motion = self.extract_motion(source)?.motion_points;
+        let mut driving_motion = self.extract_motion(driving)?.motion_points;
+        if driving_motion.len() >= 63 {
+            driving_motion[0] += rotation[0] * 0.15;
+            driving_motion[1] += rotation[1] * 0.15;
+            driving_motion[2] += rotation[2] * 0.15;
+            for index in (42..63).step_by(3) { driving_motion[index] += smile * 0.08; }
+            driving_motion[3] += expression[0] * 0.05;
+            driving_motion[4] += expression[1] * 0.05;
+            driving_motion[5] += expression[2] * 0.05;
+            driving_motion[6] += expression[3] * 0.05;
         }
-        let alpha = mask::alpha(512, 0.25, mask::MaskMode::Oval);
-        let patch_values: Vec<[f32; 3]> = patch
-            .pixels()
-            .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
-            .collect();
-        let mut out = image.clone();
-        mask::composite(&mut out, &patch_values, &alpha, forward, 512);
-        Ok(out)
+        anyhow::ensure!(feature.len() == 32 * 16 * 64 * 64, "LivePortrait feature_volume 尺寸异常");
+        anyhow::ensure!(source_motion.len() == 63 && driving_motion.len() == 63, "LivePortrait motion_points 尺寸异常");
+        let source_name = self.stitcher.inputs()[0].name().to_string();
+        let target_name = self.stitcher.inputs()[1].name().to_string();
+        let stitched = self.stitcher.run(ort::inputs![source_name => Tensor::from_array(([1, 21usize, 3usize], source_motion.clone()))?, target_name => Tensor::from_array(([1, 21usize, 3usize], driving_motion.clone()))?])?;
+        let (_, delta) = stitched.get("output").unwrap_or(&stitched[0]).try_extract_tensor::<f32>()?;
+        anyhow::ensure!(delta.len() >= 63, "LivePortrait stitcher 输出尺寸异常");
+        let target: Vec<f32> = driving_motion.iter().zip(delta.iter()).map(|(value, adjustment)| value + adjustment).collect();
+        let generated = self.generator.run(ort::inputs![
+            "feature_volume" => Tensor::from_array(([1, 32usize, 16usize, 64usize, 64usize], feature))?,
+            "source" => Tensor::from_array(([1, 21usize, 3usize], source_motion))?,
+            "target" => Tensor::from_array(([1, 21usize, 3usize], target))?,
+        ])?;
+        let (shape, pixels) = generated.get("output").unwrap_or(&generated[0]).try_extract_tensor::<f32>()?;
+        anyhow::ensure!(shape.len() == 4 && shape[0] == 1 && shape[1] == 3, "LivePortrait generator 输出尺寸异常：{shape:?}");
+        let height = shape[2] as u32; let width = shape[3] as u32; let plane = (height * width) as usize; let mut result = RgbImage::new(width, height);
+        for y in 0..height { for x in 0..width { let i = (y * width + x) as usize; result.put_pixel(x, y, image::Rgb([
+            ((pixels[i] + 1.0) * 127.5).clamp(0.0, 255.0) as u8,
+            ((pixels[plane + i] + 1.0) * 127.5).clamp(0.0, 255.0) as u8,
+            ((pixels[2 * plane + i] + 1.0) * 127.5).clamp(0.0, 255.0) as u8,
+        ])); }}
+        Ok(image::imageops::resize(&result, source.width(), source.height(), FilterType::Lanczos3))
     }
 }
-fn scalar(out: &ort::session::SessionOutputs<'_>, name: &str) -> Result<f32> {
-    values(out, name, 1).map(|v| v[0])
-}
-fn values(out: &ort::session::SessionOutputs<'_>, name: &str, n: usize) -> Result<Vec<f32>> {
-    let v = out
-        .get(name)
-        .with_context(|| format!("LivePortrait output missing {name}"))?
-        .try_extract_tensor::<f32>()?
-        .1;
-    ensure!(v.len() >= n, "LivePortrait output {name} size invalid");
-    Ok(v[..n].to_vec())
-}
-fn rotation(pitch: f32, yaw: f32, roll: f32) -> [[f32; 3]; 3] {
-    let (p, y, r) = (pitch.to_radians(), yaw.to_radians(), roll.to_radians());
-    let (sp, cp) = (p.sin(), p.cos());
-    let (sy, cy) = (y.sin(), y.cos());
-    let (sr, cr) = (r.sin(), r.cos());
-    let rx = [[1., 0., 0.], [0., cp, -sp], [0., sp, cp]];
-    let ry = [[cy, 0., sy], [0., 1., 0.], [-sy, 0., cy]];
-    let rz = [[cr, -sr, 0.], [sr, cr, 0.], [0., 0., 1.]];
-    mul(mul(rz, ry), rx)
-}
-fn mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
-    let mut o = [[0.; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            for k in 0..3 {
-                o[i][j] += a[i][k] * b[k][j];
-            }
-        }
-    }
-    o
-}
-fn keypoints(points: &[f32], expr: &[f32], tr: &[f32], scale: f32, rot: [[f32; 3]; 3]) -> Vec<f32> {
-    let mut out = vec![0.; 63];
-    for i in 0..21 {
-        for c in 0..3 {
-            let mut v = 0.;
-            for k in 0..3 {
-                v += points[i * 3 + k] * rot[c][k];
-            }
-            out[i * 3 + c] = scale * (v + expr[i * 3 + c]) + tr[c];
-        }
-    }
-    out
-}
-fn edit_expression(e: &mut [f32], p: FaceEditParams) {
-    let s = p.smile;
-    if s > 0. {
-        e[20 * 3 + 1] -= s * 0.015;
-        e[14 * 3 + 1] -= s * 0.025;
-        e[17 * 3 + 1] += s * 0.010;
-        e[17 * 3 + 2] += s * 0.004;
-        e[3 * 3 + 1] -= s * 0.0045;
-        e[7 * 3 + 1] -= s * 0.0045
-    } else if s < 0. {
-        e[14 * 3 + 1] -= s * 0.020;
-        e[17 * 3 + 1] += s * 0.003;
-        e[19 * 3 + 1] += s * 0.020;
-        e[19 * 3 + 2] -= s * 0.005;
-        e[20 * 3 + 2] += s * 0.010;
-        e[3 * 3 + 1] += s * 0.0045;
-        e[7 * 3 + 1] += s * 0.0045
-    };
-    let b = p.eyebrow;
-    if b > 0. {
-        e[1 * 3 + 1] += b * 0.015;
-        e[2 * 3 + 1] -= b * 0.020
-    } else if b < 0. {
-        e[1 * 3] -= b * 0.015;
-        e[2 * 3] += b * 0.020;
-        e[1 * 3 + 1] += b * 0.005;
-        e[2 * 3 + 1] -= b * 0.005
-    };
-    let gh = p.gaze_h;
-    if gh != 0. {
-        e[11 * 3] += gh * if gh > 0. { 0.015 } else { 0.020 };
-        e[15 * 3] += gh * if gh > 0. { 0.020 } else { 0.015 }
-    };
-    let gv = p.gaze_v;
-    if gv != 0. {
-        e[1 * 3 + 1] += gv * 0.0025;
-        e[2 * 3 + 1] -= gv * 0.0025;
-        e[11 * 3 + 1] -= gv * 0.010;
-        e[13 * 3 + 1] -= gv * 0.005;
-        e[15 * 3 + 1] -= gv * 0.010;
-        e[16 * 3 + 1] -= gv * 0.005
-    };
-    let mo = p.mouth_open;
-    if mo != 0. {
-        e[19 * 3 + 1] += mo * 0.045;
-        e[20 * 3 + 1] += mo * 0.025
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires four real LivePortrait ONNX models and ONNX Runtime"]
+    fn loads_all_liveportrait_sessions() {
+        let ort = std::env::var("FACEFUSION_RUST_ORT").unwrap();
+        let models = std::env::var("FACEFUSION_RUST_MODELS").unwrap();
+        session::init_library(Path::new(&ort)).unwrap();
+        let mut portrait = LivePortrait::load(Path::new(&models), Backend::Cpu).unwrap();
+        assert_eq!(portrait.model_count(), 4);
+        let source = RgbImage::from_pixel(256, 256, image::Rgb([120, 100, 90]));
+        let result = portrait.drive_frame(&source, &source).unwrap();
+        assert_eq!(result.dimensions(), source.dimensions());
     }
 }

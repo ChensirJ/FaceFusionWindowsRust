@@ -66,7 +66,7 @@ const runtimeIndicator = computed(() => {
 });
 const canStart = computed(() => native && !busy.value && status.value?.modelsReady &&
   (!video.value || status.value.videoReady) &&
-  draft.value.references.length > 0 && !!draft.value.target);
+  !!draft.value.target && (settings.operation !== 'swap' || draft.value.references.length > 0));
 const progress = computed(() => {
   const job = running.value;
   if (!job || !Number.isFinite(job.done) || !Number.isFinite(job.total) || job.total <= 0) return null;
@@ -122,6 +122,8 @@ async function checkStatus() {
 }
 onMounted(async () => {
   mounted = true;
+  try { await invoke('prepare_environment'); }
+  catch (error) { statusError.value = describeError(error); }
   try {
     const stop = await subscribe('job-progress', (event) => {
       if (!running.value || event.jobId !== running.value.id) return;
@@ -226,7 +228,7 @@ async function cancel() {
   }
 }
 function applyPreset(next) {
-  if (presets[next]) Object.assign(settings, presets[next]);
+  if (presets[next]) Object.assign(settings, defaults, presets[next]);
 }
 function exportPreset() {
   const url = URL.createObjectURL(new Blob([encodePreset(settings)], { type: 'application/json' }));
@@ -278,7 +280,7 @@ async function importPreset(event) {
     </header>
 
     <div class="layout">
-      <aside class="settings">
+       <aside class="settings">
         <div class="rail-title">
           <SlidersHorizontal :size="18" aria-hidden="true" />
           <h2>{{ l.settings }}</h2>
@@ -287,7 +289,47 @@ async function importPreset(event) {
           </button>
         </div>
 
-        <fieldset :disabled="busy">
+         <fieldset :disabled="busy">
+           <div class="setting-group">
+             <label for="operation">{{ l.operation }}</label>
+             <div class="select-wrap">
+               <select id="operation" v-model="settings.operation">
+                 <option value="swap">{{ l.swapMode }}</option>
+                 <option value="colorize">{{ l.colorizeMode }}</option>
+                 <option value="background">{{ l.backgroundMode }}</option>
+                 <option value="upscale">{{ l.upscaleMode }}</option>
+                 <option value="enhance">{{ l.enhanceMode || 'GFPGAN' }}</option>
+                 <option value="semantic">{{ l.semanticMode || 'Semantic mask' }}</option>
+                 <option value="liveportrait">{{ l.livePortraitMode || 'LivePortrait' }}</option>
+                 <option value="wav2lip">{{ l.wav2lipMode || 'Wav2Lip' }}</option>
+                 <option value="debugger">{{ l.debuggerMode || 'Face debugger' }}</option>
+                 <option value="age">{{ l.ageMode || 'Age modifier (FRAN)' }}</option>
+               </select>
+               <ChevronDown :size="15" aria-hidden="true" />
+             </div>
+              <p class="muted">{{ settings.operation === 'colorize' ? l.colorizeHelp : settings.operation === 'background' ? l.backgroundHelp : settings.operation === 'upscale' ? l.upscaleHelp : settings.operation === 'enhance' ? (l.enhanceHelp || 'GFPGAN') : settings.operation === 'semantic' ? (l.semanticHelp || 'BiSeNet') : settings.operation === 'liveportrait' ? (l.livePortraitHelp || 'LivePortrait') : l.swapHelp }}</p>
+              <div v-if="settings.operation === 'liveportrait'" class="control-grid">
+                <label>Pitch <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitPitch" /></label>
+                <label>Yaw <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitYaw" /></label>
+                <label>Roll <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitRoll" /></label>
+                <label>Smile <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitSmile" /></label>
+                <label>Mouth <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitMouthOpen" /></label>
+                <label>Eyebrow <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitEyebrow" /></label>
+                <label>Gaze H <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitGazeH" /></label>
+                <label>Gaze V <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.livePortraitGazeV" /></label>
+              </div>
+              <div v-if="settings.operation === 'swap'" class="control-grid">
+                <label>Mask scale <input type="range" min="0.5" max="1.5" step="0.01" v-model.number="settings.maskScale" /></label>
+                <label>Top padding <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.maskPadding[0]" /></label>
+                <label>Right padding <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.maskPadding[1]" /></label>
+                <label>Bottom padding <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.maskPadding[2]" /></label>
+                <label>Left padding <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.maskPadding[3]" /></label>
+              </div>
+              <div v-if="settings.operation === 'age'" class="control-grid">
+                <label>Age direction <output>{{ settings.ageDirection }}</output><input type="range" min="-100" max="100" step="1" v-model.number="settings.ageDirection" /></label>
+              </div>
+             <div v-if="settings.operation === 'background'" class="select-wrap"><select v-model="settings.backgroundFill"><option value="transparent">{{ l.transparent }}</option><option value="black">{{ l.black }}</option><option value="white">{{ l.white }}</option><option value="green">{{ l.green }}</option></select><ChevronDown :size="15" aria-hidden="true" /></div>
+           </div>
           <div class="setting-group">
             <label for="select-backend"><Cpu :size="15" aria-hidden="true" /> {{ l.model }}</label>
             <div class="select-wrap">
@@ -314,10 +356,8 @@ async function importPreset(event) {
             <label for="select-preset"><Layers3 :size="15" aria-hidden="true" /> {{ l.presets }}</label>
             <div class="select-wrap">
               <select id="select-preset" :value="presetName" @change="applyPreset($event.target.value)">
-                <option value="basic">{{ l.basic }}</option>
-                <option value="soft">{{ l.soft }}</option>
-                <option value="light">{{ l.light }}</option>
-                <option value="custom" disabled>{{ l.custom }}</option>
+                 <option v-for="name in (video ? ['basic', 'smoothVideo', 'transitionVideo', 'highQualityVideo'] : ['basic', 'soft', 'light', 'portrait', 'group', 'vintagePhoto'])" :key="name" :value="name">{{ l[name] }}</option>
+                 <option value="custom" disabled>{{ l.custom }}</option>
               </select>
               <ChevronDown :size="15" aria-hidden="true" />
             </div>
@@ -365,7 +405,9 @@ async function importPreset(event) {
               <input id="color-transfer-strength" type="range" min="0" max="1" step="0.01" v-model.number="settings.colorTransferStrength" />
             </div>
 
-            <p class="muted">{{ l.faceSelectionHelp }}</p>
+             <p class="muted">{{ l.faceSelectionHelp }}</p>
+             <label class="check-wrap"><input type="checkbox" v-model="settings.pixelBoost" /> {{ l.pixelBoost || 'Pixel Boost 2×' }}</label>
+             <p class="muted">{{ l.pixelBoostHelp || '使用 RealESRGAN 增强换脸结果细节，保持原始尺寸。' }}</p>
           </div>
           <div v-if="video" class="setting-group">
             <label for="video-codec">{{ l.videoCodec }}</label>
@@ -380,78 +422,10 @@ async function importPreset(event) {
               <label for="video-quality">{{ l.videoQuality }} <output>{{ settings.videoQuality }}</output></label>
               <input id="video-quality" type="range" min="10" max="100" step="1" v-model.number="settings.videoQuality" />
             </div>
-            <label for="video-resolution">{{ l.videoResolution }}</label>
-            <div class="select-wrap">
-              <select id="video-resolution" v-model="settings.videoResolution">
-                <option value="original">{{ l.originalResolution }}</option>
-                <option value="p1080">1080p</option>
-                <option value="p720">720p</option>
-                <option value="p480">480p</option>
-              </select>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </div>
-            <label class="check-wrap"><input type="checkbox" v-model="settings.keepAudio" /> {{ l.keepAudio }}</label>
-            <label class="check-wrap"><input type="checkbox" v-model="settings.hardwareEncode" /> {{ l.encode }}</label>
-            <p class="muted">{{ l.encodeHelp }}</p>
-          </div>
-          <div class="setting-group">
-            <label for="matting-model">{{ l.mattingModel }}</label>
-            <div class="select-wrap">
-              <select id="matting-model" v-model="settings.mattingModel">
-                <option value="none">{{ l.off }}</option>
-                <option value="modnet">{{ l.modnet }}</option>
-                <option value="rmbg">{{ l.rmbg }}</option>
-              </select>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </div>
-            <div v-if="settings.mattingModel !== 'none'" class="select-wrap">
-              <select id="background-fill" v-model="settings.backgroundFill">
-                <option value="blur">{{ l.blur }}</option>
-                <option value="black">{{ l.black }}</option>
-                <option value="white">{{ l.white }}</option>
-                <option value="green">{{ l.green }}</option>
-              </select>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </div>
-          </div>
-          <div class="setting-group">
-            <label for="colorizer-model">{{ l.colorizerModel }}</label>
-            <div class="select-wrap">
-              <select id="colorizer-model" v-model="settings.colorizerModel">
-                <option value="none">{{ l.off }}</option>
-                <option value="deoldify">{{ l.deoldify }}</option>
-              </select>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </div>
-            <div v-if="settings.colorizerModel !== 'none'" class="range-control">
-              <label for="colorizer-blend">{{ l.colorizerBlend }} <output>{{ Math.round(settings.colorizerBlend * 100) }}%</output></label>
-              <input id="colorizer-blend" type="range" min="0" max="1" step="0.01" v-model.number="settings.colorizerBlend" />
-            </div>
-          </div>
-          <div class="setting-group">
-            <label for="liveportrait-model">{{ l.livePortraitModel }}</label>
-            <div class="select-wrap">
-              <select id="liveportrait-model" v-model="settings.livePortraitModel">
-                <option value="none">{{ l.off }}</option>
-                <option value="onnx">LivePortrait ONNX</option>
-              </select>
-              <ChevronDown :size="15" aria-hidden="true" />
-            </div>
-            <label class="check-wrap"><input type="checkbox" v-model="settings.faceEditorEnabled" :disabled="settings.livePortraitModel === 'none'" /> {{ l.faceEditorEnabled }}</label>
-            <div v-if="settings.faceEditorEnabled && settings.livePortraitModel !== 'none'" class="range-control">
-              <label>{{ l.faceEditorStrength }}</label>
-              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editSmile" />
-              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editMouthOpen" />
-              <input type="range" min="-1" max="1" step="0.01" v-model.number="settings.editHeadYaw" />
-            </div>
-          </div>
-          <div class="setting-group">
-            <label for="face-enhancer-model">{{ l.faceEnhancerModel }}</label>
-            <div class="select-wrap"><select id="face-enhancer-model" v-model="settings.faceEnhancerModel"><option value="none">{{ l.off }}</option><option value="gfpgan">{{ l.gfpgan }}</option></select><ChevronDown :size="15" aria-hidden="true" /></div>
-            <div v-if="settings.faceEnhancerModel !== 'none'" class="range-control"><label>{{ l.enhancerBlend }} <output>{{ Math.round(settings.enhancerBlend * 100) }}%</output></label><input type="range" min="0" max="1" step="0.01" v-model.number="settings.enhancerBlend" /></div>
-            <label for="frame-enhancer-model">{{ l.frameEnhancerModel }}</label>
-            <div class="select-wrap"><select id="frame-enhancer-model" v-model="settings.frameEnhancerModel"><option value="none">{{ l.off }}</option><option value="realesrgan">{{ l.realesrgan }}</option></select><ChevronDown :size="15" aria-hidden="true" /></div>
-            <div v-if="settings.frameEnhancerModel !== 'none'" class="range-control"><label>{{ l.enhancerBlend }} <output>{{ Math.round(settings.frameEnhancerBlend * 100) }}%</output></label><input type="range" min="0" max="1" step="0.01" v-model.number="settings.frameEnhancerBlend" /></div>
+             <label class="check-wrap"><input type="checkbox" v-model="settings.hardwareEncode" /> {{ l.encode }}</label>
+             <div class="number-row"><label for="trim-start">{{ l.trimStart }}</label><input id="trim-start" type="number" min="0" step="0.1" v-model.number="settings.trimStart" /></div>
+             <div class="number-row"><label for="trim-end">{{ l.trimEnd }}</label><input id="trim-end" type="number" min="0" step="0.1" v-model.number="settings.trimEnd" /></div>
+             <p class="muted">{{ l.encodeHelp }}</p>
           </div>
           <div class="setting-group preset-actions">
             <button type="button" class="secondary" @click="exportPreset"><ArrowDownToLine :size="15" aria-hidden="true" /> {{ l.exportPreset }}</button>
@@ -463,7 +437,8 @@ async function importPreset(event) {
         <details v-if="native" class="runtime">
           <summary><span class="indicator" :data-state="runtimeIndicator[0]"></span>{{ runtimeIndicator[1] }} <ChevronDown :size="15" aria-hidden="true" /></summary>
           <p v-if="status?.modelsDir" class="path-text" :title="status.modelsDir">{{ status.modelsDir }}</p>
-          <p v-if="status?.details || statusError" role="status">{{ statusError || status?.details }}</p>
+           <p v-if="status?.details || statusError" role="status">{{ statusError || status?.details }}</p>
+           <p v-if="status" class="path-text">{{ l.optional }}: {{ status.optionalFeatures?.length ? status.optionalFeatures.join(', ') : l.optionalNone }}</p>
           <button type="button" class="secondary" :disabled="busy || checking" @click="checkStatus">{{ l.refresh }}</button>
         </details>
         <p class="rail-foot"><CircuitBoard :size="14" aria-hidden="true" /> {{ l.frontHint }}</p>
@@ -480,7 +455,7 @@ async function importPreset(event) {
         </div>
 
         <div class="input-grid">
-          <section class="card">
+           <section v-if="settings.operation === 'swap'" class="card">
             <div class="card-head">
               <div class="card-title"><span class="step">01</span><h3>{{ l.reference }}</h3></div>
               <button type="button" class="icon-btn" :disabled="!native || busy || draft.references.length >= 8" :title="l.refEmpty" :aria-label="l.refEmpty" @click="pick('reference')">

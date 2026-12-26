@@ -1,12 +1,17 @@
 //! The still and streaming workers share one face-swap engine. Models are opened
 //! only from a locally supplied model directory; no downloads, Python, or shell.
-mod colorizer;
-mod detector;
-mod enhancer;
+pub mod detector;
 mod geometry;
-mod liveportrait;
 mod mask;
-mod matting;
+pub mod colorizer;
+pub mod background;
+pub mod upscaler;
+pub mod enhancer;
+pub mod semantic;
+pub mod liveportrait;
+pub mod wav2lip;
+pub mod head_worker;
+pub mod age;
 pub mod session;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -15,12 +20,8 @@ use ort::{session::Session, value::Tensor};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub use colorizer::{ColorizerModel, ColorizerProcessor};
 pub use detector::{FaceOrder, NoFace};
-pub use enhancer::{blend_same_size, EnhancerProcessor, FaceEnhancerModel, FrameEnhancerModel};
-pub use liveportrait::{FaceEditParams, LivePortraitModel, LivePortraitProcessor};
 pub use mask::MaskMode;
-pub use matting::{composite_background, BackgroundFill, MattingModel, MattingProcessor};
 use session::{ActiveBackend, Backend};
 
 pub const REQUIRED_MODELS: [&str; 4] = [
@@ -47,17 +48,8 @@ pub struct SwapOptions {
     /// crop (Reinhard-style transfer) before feathered compositing.
     pub color_transfer: bool,
     pub color_transfer_strength: f32,
-    pub matting_model: MattingModel,
-    pub background_fill: BackgroundFill,
-    pub colorizer_model: ColorizerModel,
-    pub colorizer_blend: f32,
-    pub liveportrait_model: LivePortraitModel,
-    pub face_editor_enabled: bool,
-    pub face_editor: FaceEditParams,
-    pub face_enhancer_model: FaceEnhancerModel,
-    pub enhancer_blend: f32,
-    pub frame_enhancer_model: FrameEnhancerModel,
-    pub frame_enhancer_blend: f32,
+    pub mask_scale: f32,
+    pub mask_padding: [f32; 4],
 }
 
 impl Default for SwapOptions {
@@ -72,17 +64,8 @@ impl Default for SwapOptions {
             all_faces: false,
             color_transfer: false,
             color_transfer_strength: 0.65,
-            matting_model: MattingModel::None,
-            background_fill: BackgroundFill::Blur,
-            colorizer_model: ColorizerModel::None,
-            colorizer_blend: 1.0,
-            liveportrait_model: LivePortraitModel::None,
-            face_editor_enabled: false,
-            face_editor: FaceEditParams::default(),
-            face_enhancer_model: FaceEnhancerModel::None,
-            enhancer_blend: 0.8,
-            frame_enhancer_model: FrameEnhancerModel::None,
-            frame_enhancer_blend: 0.85,
+            mask_scale: 1.0,
+            mask_padding: [0.0; 4],
         }
     }
 }
@@ -93,15 +76,14 @@ impl SwapOptions {
             (0.2..=1.0).contains(&self.confidence),
             "检测置信度应为 0.2～1.0"
         );
-        ensure!((0.0..=0.2).contains(&self.feather), "遮罩羽化应为 0～0.2");
+        // The desktop UI exposes feather as a normalized 0..1 control.  Keep
+        // the same contract here so the persisted default (0.28) and imported
+        // presets are valid when they reach the native engine.
+        ensure!((0.0..=1.0).contains(&self.feather), "遮罩羽化应为 0～1");
         ensure!((0.0..=1.0).contains(&self.blend), "融合强度应为 0～1");
         ensure!(
             (0.0..=1.0).contains(&self.color_transfer_strength),
             "色彩转移强度应为 0～1"
-        );
-        ensure!(
-            (0.0..=1.0).contains(&self.colorizer_blend),
-            "上色强度应为 0～1"
         );
         Ok(())
     }
@@ -115,11 +97,6 @@ pub struct FaceSwapper {
     alpha: Vec<f32>,
     opts: SwapOptions,
     backends: [ActiveBackend; 2],
-    matting: Option<MattingProcessor>,
-    colorizer: Option<ColorizerProcessor>,
-    liveportrait: Option<LivePortraitProcessor>,
-    face_enhancer: Option<EnhancerProcessor>,
-    frame_enhancer: Option<EnhancerProcessor>,
 }
 
 impl FaceSwapper {
@@ -177,33 +154,17 @@ impl FaceSwapper {
         };
         normalize(&mut identity)?;
         let (generator, generator_backend) = session::create(&generator_path, backend)?;
-        let matting = MattingProcessor::load(models, opts.matting_model, backend)?;
-        let colorizer = ColorizerProcessor::load(models, opts.colorizer_model, backend)?;
-        let liveportrait = if opts.face_editor_enabled {
-            LivePortraitProcessor::load(models, opts.liveportrait_model, backend)?
-        } else {
-            None
-        };
-        let face_enhancer =
-            EnhancerProcessor::load_face(models, opts.face_enhancer_model, backend)?;
-        let frame_enhancer =
-            EnhancerProcessor::load_frame(models, opts.frame_enhancer_model, backend)?;
         Ok(Self {
             detector,
             generator,
             guard,
             identity,
-            alpha: mask::alpha(256, opts.feather, opts.mask_mode)
+            alpha: mask::alpha(256, opts.feather, opts.mask_mode, opts.mask_scale, opts.mask_padding)
                 .into_iter()
                 .map(|a| a * opts.blend)
                 .collect(),
             opts,
             backends: [encoder_backend, generator_backend],
-            matting,
-            colorizer,
-            liveportrait,
-            face_enhancer,
-            frame_enhancer,
         })
     }
 
@@ -232,8 +193,8 @@ impl FaceSwapper {
             vec![detector::landmarks(&mut self.detector, target, &self.opts)?]
         };
         let plane = 256 * 256;
-        for points in &faces {
-            let (crop, forward) = geometry::align(target, *points, geometry::SWAP, 256)?;
+        for points in faces {
+            let (crop, forward) = geometry::align(target, points, geometry::SWAP, 256)?;
             let image_input =
                 Tensor::from_array(([1, 3, 256, 256], nchw(&crop, false, 1.0 / 127.5, -1.0)))?;
             let identity = Tensor::from_array(([1, 512], self.identity.to_vec()))?;
@@ -264,38 +225,6 @@ impl FaceSwapper {
                 color_transfer(&crop, &mut patch, self.opts.color_transfer_strength);
             }
             mask::composite(target, &patch, &self.alpha, forward, 256);
-        }
-        if let Some(editor) = self.liveportrait.as_mut() {
-            for points in &faces {
-                let edited = editor.apply(target, *points, self.opts.face_editor)?;
-                *target = edited;
-            }
-        }
-        if let Some(face_enhancer) = self.face_enhancer.as_mut() {
-            for points in &faces {
-                let (crop, forward) = geometry::align(target, *points, geometry::SWAP, 512)?;
-                let enhanced = face_enhancer.apply(&crop)?;
-                let patch: Vec<[f32; 3]> = enhanced
-                    .pixels()
-                    .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
-                    .collect();
-                let alpha: Vec<f32> = mask::alpha(512, self.opts.feather, MaskMode::Oval)
-                    .into_iter()
-                    .map(|v| v * self.opts.enhancer_blend)
-                    .collect();
-                mask::composite(target, &patch, &alpha, forward, 512);
-            }
-        }
-        if let Some(frame_enhancer) = self.frame_enhancer.as_mut() {
-            let enhanced = frame_enhancer.apply(target)?;
-            *target = blend_same_size(target, &enhanced, self.opts.frame_enhancer_blend);
-        }
-        if let Some(colorizer) = self.colorizer.as_mut() {
-            colorizer.apply(target, self.opts.colorizer_blend)?;
-        }
-        if let Some(matting) = self.matting.as_mut() {
-            let alpha = matting.matte(target)?;
-            composite_background(target, &alpha, self.opts.background_fill)?;
         }
         Ok(())
     }
@@ -371,7 +300,7 @@ fn nchw(img: &RgbImage, bgr: bool, scale: f32, bias: f32) -> Vec<f32> {
     result
 }
 
-fn check_content(guard: &mut Session, img: &RgbImage) -> Result<()> {
+pub fn check_content(guard: &mut Session, img: &RgbImage) -> Result<()> {
     ensure!(img.width() > 0 && img.height() > 0, "图像尺寸无效");
     // Marqo nsfw_2: preserve aspect ratio, letterbox with black, normalize RGB
     // to [-1, 1]. Model order is [NSFW logit, safe logit].
@@ -397,6 +326,27 @@ fn check_content(guard: &mut Session, img: &RgbImage) -> Result<()> {
     ensure!(nsfw.is_finite() && safe.is_finite(), "内容检测输出无效");
     ensure!(nsfw - safe <= 2.2, "本地内容检测未通过，已停止处理");
     Ok(())
+}
+
+pub fn check_image_content(models: &Path, img: &RgbImage) -> Result<()> {
+    let path = models.join("NSFWGuard.onnx");
+    ensure!(path.is_file(), "缺少模型：NSFWGuard.onnx");
+    let (mut guard, _) = session::create(&path, Backend::Cpu)?;
+    check_content(&mut guard, img)
+}
+
+#[cfg(test)]
+mod real_content_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires NSFWGuard.onnx and ONNX Runtime"]
+    fn real_nsfw_guard_checks_an_image() {
+        let ort = std::env::var("FACEFUSION_RUST_ORT").unwrap();
+        session::init_library(Path::new(&ort)).unwrap();
+        let image = RgbImage::from_pixel(256, 192, Rgb([110, 120, 130]));
+        check_image_content(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models").as_path(), &image).unwrap();
+    }
 }
 
 #[cfg(test)]

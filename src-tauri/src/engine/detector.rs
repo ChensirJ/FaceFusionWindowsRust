@@ -50,7 +50,7 @@ impl Candidate {
     }
 }
 
-pub(super) fn landmarks(
+pub fn landmarks(
     detector: &mut Session,
     image: &RgbImage,
     opts: &SwapOptions,
